@@ -55,6 +55,10 @@ class DockerUnavailableError(DockerError):
     """The Docker socket is missing or unreachable."""
 
 
+class UnmanagedProviderError(DockerError):
+    """The container helper refused to touch an entry without an ownership marker."""
+
+
 class MusicAssistantError(Exception):
     """The Music Assistant API could not complete a command."""
 

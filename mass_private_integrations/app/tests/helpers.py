@@ -14,6 +14,7 @@ from mass_private_integrations.errors import (
     DockerUnavailableError,
     MusicAssistantAuthError,
     MusicAssistantError,
+    UnmanagedProviderError,
 )
 from mass_private_integrations.models import SourceInfo
 from mass_private_integrations.util import parse_repository
@@ -108,6 +109,7 @@ class FakeDocker:
         self.broken_hashes: set[str] = set()
         # Package hashes whose configured provider instance fails to load.
         self.broken_config_hashes: set[str] = set()
+        self.foreign_on_apply: set[str] = set()
         self.apply_error: str | None = None
         self.workspace_calls = 0
 
@@ -141,13 +143,23 @@ class FakeDocker:
     ) -> None:
         if self.apply_error:
             raise DockerError(self.apply_error)
+        for domain in writes:
+            if domain in self.foreign_on_apply:
+                self.existing.add(domain)
+                self.foreign_on_apply.discard(domain)
         allowed = set(overrides or ())
         for domain in writes:
             if domain in self.existing and domain not in allowed:
-                raise DockerError(f"refusing to replace unmanaged provider {domain}")
+                raise UnmanagedProviderError(
+                    f"Could not update providers in the container: "
+                    f"refusing to replace unmanaged provider {domain}"
+                )
         for domain in removes:
             if domain in self.existing:
-                raise DockerError(f"refusing to remove unmanaged provider {domain}")
+                raise UnmanagedProviderError(
+                    f"Could not update providers in the container: "
+                    f"refusing to remove unmanaged provider {domain}"
+                )
         for domain, folder in writes.items():
             files = {
                 path.relative_to(folder).as_posix(): path.read_bytes()

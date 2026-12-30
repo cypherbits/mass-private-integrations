@@ -80,6 +80,30 @@ def test_apply_script_refuses_unmanaged_provider_and_changes_nothing(tmp_path: P
     assert not stage.exists()
 
 
+def test_apply_script_treats_a_file_as_an_unmanaged_provider(tmp_path: Path) -> None:
+    providers = tmp_path / "providers"
+    providers.mkdir()
+    leftover = providers / "leftover"
+    leftover.write_text("old", encoding="utf-8")
+    stage = tmp_path / "stage"
+    (stage / "new" / "leftover").mkdir(parents=True)
+    (stage / "new" / "leftover" / "manifest.json").write_text("{}", encoding="utf-8")
+
+    refused = _run_apply(stage, providers, {"write": ["leftover"], "remove": []})
+    assert refused.returncode == 1
+    assert "refusing to replace unmanaged provider leftover" in refused.stdout
+    assert leftover.read_text(encoding="utf-8") == "old"
+
+    stage2 = tmp_path / "stage2"
+    (stage2 / "new" / "leftover").mkdir(parents=True)
+    (stage2 / "new" / "leftover" / "manifest.json").write_text('{"v":2}', encoding="utf-8")
+    replaced = _run_apply(
+        stage2, providers, {"write": ["leftover"], "remove": [], "override": ["leftover"]}
+    )
+    assert replaced.returncode == 0, replaced.stdout
+    assert (providers / "leftover" / "manifest.json").read_text(encoding="utf-8") == '{"v":2}'
+
+
 def test_apply_script_replaces_unmanaged_provider_only_with_override(tmp_path: Path) -> None:
     providers = tmp_path / "providers"
     providers.mkdir()
@@ -121,6 +145,7 @@ def test_workspace_script_separates_managed_from_foreign(tmp_path: Path) -> None
     broken_marker = providers / "broken"
     broken_marker.mkdir()
     (broken_marker / MARKER_NAME).write_text("not-json", encoding="utf-8")
+    (providers / "loose_file").write_text("old leftover", encoding="utf-8")
 
     result = subprocess.run(
         [sys.executable, "-I", "-c", _WORKSPACE_SCRIPT, str(providers)],
@@ -131,7 +156,7 @@ def test_workspace_script_separates_managed_from_foreign(tmp_path: Path) -> None
     assert result.returncode == 0
     payload = json.loads(result.stdout.strip())
     assert payload["managed"] == {"managed": "abc123"}
-    assert payload["existing"] == ["broken", "foreign"]
+    assert payload["existing"] == ["broken", "foreign", "loose_file"]
 
 
 def test_upload_tar_contains_files_and_owned_marker(tmp_path: Path) -> None:

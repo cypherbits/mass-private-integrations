@@ -1,5 +1,5 @@
 name: "MASS Private Integrations"
-version: "0.1.3"
+version: "0.1.4"
 slug: "mass_private_integrations"
 description: "Manage Music Assistant providers from public or private GitHub repositories, outside the official community catalog."
 url: "https://github.com/cypherbits/mass-private-integrations"

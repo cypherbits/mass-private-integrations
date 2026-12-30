@@ -21,7 +21,7 @@ from urllib.parse import quote
 
 import httpx
 
-from .errors import DockerError, DockerUnavailableError
+from .errors import DockerError, DockerUnavailableError, UnmanagedProviderError
 
 DEFAULT_SOCKET = "/var/run/docker.sock"
 MA_NAME_PATTERN = re.compile(r"^(?:app|addon)_[0-9a-f]+_music_assistant(?:_(?:beta|nightly|dev))?$")
@@ -45,19 +45,24 @@ if not providers.is_dir():
 managed = {}
 existing = []
 for child in sorted(providers.iterdir()):
-    if not child.is_dir() or child.name.startswith("."):
+    if child.name.startswith("."):
         continue
-    marker = child / ".mass_private_integrations.json"
-    if marker.is_file():
-        try:
-            data = json.loads(marker.read_text(encoding="utf-8"))
-            package_hash = data["package_hash"]
-            if isinstance(package_hash, str) and package_hash:
-                managed[child.name] = package_hash
-                continue
-        except Exception:
-            pass
-    existing.append(child.name)
+    package_hash = None
+    if child.is_dir() and not child.is_symlink():
+        marker = child / ".mass_private_integrations.json"
+        if marker.is_file() and not marker.is_symlink():
+            try:
+                data = json.loads(marker.read_text(encoding="utf-8"))
+                value = data["package_hash"]
+                if isinstance(value, str) and value:
+                    package_hash = value
+            except Exception:
+                pass
+    if package_hash:
+        managed[child.name] = package_hash
+    else:
+        # Files, symlinks and folders without a valid marker are all foreign.
+        existing.append(child.name)
 print(json.dumps({"managed": managed, "existing": existing}))
 """
 
@@ -80,13 +85,36 @@ def safe_domain(domain):
     if not domain or "/" in domain or "\\" in domain or domain in (".", ".."):
         raise RuntimeError("invalid provider domain: %r" % domain)
 
+def path_present(path):
+    return path.exists() or path.is_symlink()
+
+def remove_path(path):
+    if path.is_symlink() or path.is_file():
+        path.unlink(missing_ok=True)
+    elif path.is_dir():
+        shutil.rmtree(path, ignore_errors=True)
+    elif path.exists():
+        path.unlink(missing_ok=True)
+
+def managed_hash(target):
+    if not target.is_dir() or target.is_symlink():
+        return None
+    marker = target / ".mass_private_integrations.json"
+    if not marker.is_file() or marker.is_symlink():
+        return None
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        value = data["package_hash"]
+        return value if isinstance(value, str) and value else None
+    except Exception:
+        return None
+
 def restore_placed():
     for domain in reversed(placed):
         target = providers / domain
         saved = backup / domain
-        if target.exists():
-            shutil.rmtree(target, ignore_errors=True)
-        if saved.exists():
+        remove_path(target)
+        if path_present(saved):
             shutil.move(str(saved), str(target))
 
 try:
@@ -96,29 +124,26 @@ try:
         safe_domain(domain)
     for domain in writes:
         target = providers / domain
-        if target.exists():
-            marker = target / ".mass_private_integrations.json"
-            if not marker.is_file() and domain not in overrides:
-                raise RuntimeError("refusing to replace unmanaged provider %s" % domain)
+        if path_present(target) and managed_hash(target) is None and domain not in overrides:
+            raise RuntimeError("refusing to replace unmanaged provider %s" % domain)
         if not (stage / "new" / domain).is_dir():
             raise RuntimeError("staged provider %s is missing" % domain)
     for domain in writes:
         target = providers / domain
         saved = backup / domain
-        if target.exists():
+        if path_present(target):
             shutil.move(str(target), str(saved))
         try:
             shutil.move(str(stage / "new" / domain), str(target))
         except Exception:
-            if saved.exists() and not target.exists():
+            if path_present(saved) and not path_present(target):
                 shutil.move(str(saved), str(target))
             raise
         placed.append(domain)
     for domain in removes:
         target = providers / domain
-        if target.exists():
-            marker = target / ".mass_private_integrations.json"
-            if not marker.is_file():
+        if path_present(target):
+            if managed_hash(target) is None:
                 raise RuntimeError("refusing to remove unmanaged provider %s" % domain)
             shutil.move(str(target), str(backup / ("removed-" + domain)))
             removed.append(domain)
@@ -128,7 +153,7 @@ except Exception as exc:
     for domain in removed:
         saved = backup / ("removed-" + domain)
         target = providers / domain
-        if saved.exists() and not target.exists():
+        if path_present(saved) and not path_present(target):
             shutil.move(str(saved), str(target))
     print(json.dumps({"ok": False, "error": str(exc)}))
     sys.exit(1)
@@ -476,7 +501,10 @@ class DockerAdapter:
             error = (
                 payload.get("error") if isinstance(payload, dict) else result.stdout.strip()[:300]
             )
-            raise DockerError(f"Could not update providers in the container: {error}")
+            message = f"Could not update providers in the container: {error}"
+            if isinstance(error, str) and error.startswith("refusing to "):
+                raise UnmanagedProviderError(message)
+            raise DockerError(message)
 
     async def restart(self, container_id: str) -> None:
         await self.client.restart(container_id)

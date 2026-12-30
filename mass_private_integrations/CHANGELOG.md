@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.4
+
+- Fixed a mismatch between the pre-install inspection and the container helper: files, symlinks and folders without a valid ownership marker are now all detected as existing entries before a provider record is created.
+- A folder conflict found late by the container helper is converted into `409 folder_exists`, removes the provisional record and opens the override checkbox instead of leaving a failed provider in the list.
+- Failed first installs whose rollback completes cleanly no longer leave a ghost record; old ghost records are cleaned automatically on reconciliation.
+- The install modal now stays open when applying changes fails, shows the error and scrolls it into view. Deferred API states are no longer mislabeled as "already installed".
+- Switching between provider candidates clears a previous override prompt.
+
 ## 0.1.3
 
 - Added an add-on icon: the official Music Assistant mark on a dark blue rounded background with "PRIVATE" and "INTEGRATIONS" lettering.

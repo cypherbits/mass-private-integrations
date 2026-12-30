@@ -172,7 +172,7 @@ async def test_failed_update_rolls_back_and_quarantines(env) -> None:
     assert view.status == "installed"
 
 
-async def test_failed_new_install_is_rolled_back_and_can_be_removed(env) -> None:
+async def test_failed_new_install_is_rolled_back_without_leaving_a_record(env) -> None:
     tarball = add_release(env)
     broken_hash = extract_providers(tarball)[0].package_hash
     env.docker.broken_hashes.add(broken_hash)
@@ -180,16 +180,10 @@ async def test_failed_new_install_is_rolled_back_and_can_be_removed(env) -> None
 
     result = await env.service.install(request_for_release(), "tester")
     assert result["sync"].action == "error"
-    view = result["provider"]
-    assert view.status == "failed"
-    assert view.applied_hash is None
-    assert view.target_hash is None
-    assert view.failed_hash == broken_hash
+    assert result["provider"] is None
     assert DOMAIN not in env.docker.managed
-
-    removed = await env.service.remove(DOMAIN, "tester")
-    assert removed["provider"] is None
     assert DOMAIN not in env.service.state.providers
+    assert env.service.packages.path(DOMAIN, broken_hash).exists() is False
 
 
 async def test_removal_failure_restores_previous_provider(env) -> None:
@@ -250,6 +244,41 @@ async def test_existing_folder_requires_explicit_override(env) -> None:
     assert result["provider"].override_unmanaged is False
     assert DOMAIN in env.docker.managed
     assert DOMAIN not in env.docker.existing
+
+
+async def test_late_unmanaged_conflict_returns_folder_exists_without_record(env) -> None:
+    add_release(env)
+    # The inspect step passes, then a foreign entry appears before the helper runs.
+    env.docker.foreign_on_apply.add(DOMAIN)
+
+    with pytest.raises(ConflictError) as excinfo:
+        await env.service.install(request_for_release(), "tester")
+
+    assert excinfo.value.code == "folder_exists"
+    assert DOMAIN in env.docker.existing
+    assert DOMAIN not in env.docker.managed
+    assert DOMAIN not in env.service.state.providers
+
+
+async def test_old_failed_install_ghost_is_cleaned_on_reconcile(env) -> None:
+    from mass_private_integrations.models import ProviderRecord, SourceInfo
+
+    env.service.state.providers[DOMAIN] = ProviderRecord(
+        domain=DOMAIN,
+        name="Ghost",
+        provider_type="music",
+        source=SourceInfo(
+            repository=REPO, ref_type="release", commit_sha="a" * 40, version_label="v0"
+        ),
+        failed_hash="deadbeef",
+        last_error="old failure",
+    )
+    env.service._save_state()
+
+    result = await env.service.sync(force=False, actor="tester")
+
+    assert result.action == "noop"
+    assert DOMAIN not in env.service.state.providers
 
 
 async def test_native_community_provider_collision_is_refused(env) -> None:

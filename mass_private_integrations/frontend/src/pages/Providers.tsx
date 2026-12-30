@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   CheckCircle2,
@@ -487,6 +487,7 @@ function AddProviderModal({
   const [error, setError] = useState<string | null>(null);
   const [needsOverride, setNeedsOverride] = useState(false);
   const [overrideChecked, setOverrideChecked] = useState(false);
+  const errorRef = useRef<HTMLDivElement>(null);
 
   const [showRepos, setShowRepos] = useState(false);
   const [repos, setRepos] = useState<GitHubRepo[] | null>(null);
@@ -511,6 +512,12 @@ function AddProviderModal({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [inspecting, installing, onClose]);
+
+  useEffect(() => {
+    if (error) {
+      errorRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, [error, needsOverride]);
 
   async function loadRepos() {
     setShowRepos(true);
@@ -566,12 +573,22 @@ function AddProviderModal({
       });
       const sync = response.sync;
       const name = response.provider?.name ?? selected;
+      if (sync.action === "error") {
+        // Keep the modal open so the error stays visible. A first install that
+        // failed rollback cleanly no longer leaves a record in the list.
+        setError(`${name}: ${sync.message}`);
+        notify("error", `${name}: ${sync.message}`);
+        await refresh();
+        return;
+      }
       if (sync.action === "applied") {
         notify("success", `${name} installed. Restart Music Assistant and add it as a source or provider.`);
-      } else if (sync.action === "deferred_playback" || sync.action === "deferred_stopped") {
+      } else if (
+        sync.action === "deferred_playback" ||
+        sync.action === "deferred_api" ||
+        sync.action === "deferred_stopped"
+      ) {
         notify("info", `${name} was saved. ${sync.message}`);
-      } else if (sync.action === "error") {
-        notify("error", `${name}: ${sync.message}`);
       } else {
         notify("success", `${name} is already installed.`);
       }
@@ -637,7 +654,7 @@ function AddProviderModal({
       }
     >
       {error && (
-        <div style={{ marginBottom: 14 }}>
+        <div ref={errorRef} style={{ marginBottom: 14 }}>
           <Alert tone="error">
             {error}
             {needsOverride && (
@@ -828,7 +845,12 @@ function AddProviderModal({
                 name="provider-candidate"
                 value={candidate.domain}
                 checked={selected === candidate.domain}
-                onChange={() => setSelected(candidate.domain)}
+                onChange={() => {
+                  setSelected(candidate.domain);
+                  setNeedsOverride(false);
+                  setOverrideChecked(false);
+                  setError(null);
+                }}
               />
               <div style={{ flex: 1, minWidth: 0 }}>
                 <strong>

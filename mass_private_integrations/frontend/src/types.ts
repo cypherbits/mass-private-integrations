@@ -50,6 +50,7 @@ export interface SyncResult {
   message: string;
   restarted: boolean;
   changed: string[];
+  code?: string | null;
 }
 
 export interface Status {

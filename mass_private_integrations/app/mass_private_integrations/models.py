@@ -168,6 +168,7 @@ class SyncResult(BaseModel):
     message: str
     restarted: bool = False
     changed: list[str] = Field(default_factory=list)
+    code: str | None = None
 
 
 class GitHubRepoInfo(BaseModel):

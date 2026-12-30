@@ -24,6 +24,7 @@ from .errors import (
     MusicAssistantAuthError,
     MusicAssistantError,
     NotFoundError,
+    UnmanagedProviderError,
 )
 from .github import GitHubClient
 from .ma_client import MusicAssistantClient
@@ -652,7 +653,19 @@ class ManagerService:
                 actor=actor,
             )
             result = await self._reconcile_locked(force=False, reason="install", actor=actor)
-            return {"provider": self.provider_view(package.domain), "sync": result}
+            if result.action == "error" and result.code == "folder_exists":
+                raise ConflictError(
+                    f"A provider folder named {package.domain!r} already exists in Music "
+                    "Assistant and was not installed by this add-on. Enable the override "
+                    "option to replace it.",
+                    code="folder_exists",
+                )
+            provider = (
+                self.provider_view(package.domain)
+                if package.domain in self.state.providers
+                else None
+            )
+            return {"provider": provider, "sync": result}
 
     # ------------------------------------------------------------ update checks
 
@@ -853,6 +866,21 @@ class ManagerService:
 
     # ----------------------------------------------------------- reconciliation
 
+    def _drop_failed_installs(self, records: dict[str, ProviderRecord] | None = None) -> list[str]:
+        """Remove records of first installs that are no longer present anywhere."""
+        source = records if records is not None else self.state.providers
+        dropped: list[str] = []
+        for domain, record in list(source.items()):
+            if (
+                record.target_hash is None
+                and record.applied_hash is None
+                and record.failed_hash is not None
+                and not record.removing
+            ):
+                del source[domain]
+                dropped.append(domain)
+        return dropped
+
     def _plan_for(
         self, workspace: WorkspaceInfo, records: dict[str, ProviderRecord]
     ) -> tuple[dict[str, str], dict[str, Path], list[str]]:
@@ -1045,11 +1073,24 @@ class ManagerService:
                     container_id, desired, removes, ma_verify, pre_configs
                 )
             # A successful rollback is a stable state; clear backoff so the provider
-            # is not retried automatically with the same bad version.
-            for record in self.state.providers.values():
+            # is not retried automatically with the same bad version. A first install
+            # that was rolled back cleanly leaves no record at all.
+            dropped: list[str] = []
+            for domain, record in list(self.state.providers.items()):
+                previous = snapshot.get(domain)
+                if (
+                    previous is not None
+                    and previous.applied_hash is None
+                    and previous.target_hash is not None
+                ):
+                    del self.state.providers[domain]
+                    dropped.append(domain)
+                    continue
                 record.retry_after = None
                 record.consecutive_failures = 0
             self._save_state()
+            for domain in dropped:
+                self.packages.delete_provider(domain)
             self.prune_packages()
             self._log(
                 "rollback",
@@ -1136,9 +1177,12 @@ class ManagerService:
                     record.override_unmanaged = False
                     record.installed_at = record.installed_at or utcnow()
                     changed = True
+            dropped = self._drop_failed_installs(records)
+            if dropped:
+                changed = True
             if changed:
                 self._save_state()
-                for domain in removed_records:
+                for domain in removed_records + dropped:
                     self.packages.delete_provider(domain)
             result = finish(SyncResult(action="noop", message="Everything is in sync."))
             return result
@@ -1231,6 +1275,7 @@ class ManagerService:
                     message=message + " The previous state was restored.",
                     restarted=True,
                     changed=affected,
+                    code="folder_exists" if isinstance(err, UnmanagedProviderError) else None,
                 )
             )
 
@@ -1252,8 +1297,9 @@ class ManagerService:
                 record.retry_after = None
                 record.consecutive_failures = 0
                 record.updated_at = now
+        dropped = self._drop_failed_installs(records)
         self._save_state()
-        for domain in removed_records:
+        for domain in removed_records + dropped:
             self.packages.delete_provider(domain)
         self.prune_packages()
         result = SyncResult(

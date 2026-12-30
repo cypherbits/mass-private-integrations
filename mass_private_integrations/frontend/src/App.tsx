@@ -7,7 +7,6 @@ import {
   RefreshCw,
   Settings as SettingsIcon,
   ShieldCheck,
-  Sparkles,
   Terminal,
 } from "lucide-react";
 import { api } from "./api";
@@ -170,7 +169,7 @@ export default function App() {
       <aside className="sidebar">
         <div className="brand">
           <span className="brand-mark">
-            <Sparkles size={20} />
+            <img src="./icon.png" alt="" />
           </span>
           <div>
             <div className="brand-name">MASS Private</div>

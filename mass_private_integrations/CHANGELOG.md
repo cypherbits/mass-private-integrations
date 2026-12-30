@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5
+
+- Fixed `staged provider ... is missing` on Music Assistant installations whose `/tmp` is a tmpfs (the official add-on uses `tmpfs: true`). Staging now happens in a hidden directory inside the providers directory and is uploaded there with the same Docker archive API.
+- The GUI sidebar logo and browser favicon now use the add-on's own icon.
+
 ## 0.1.4
 
 - Fixed a mismatch between the pre-install inspection and the container helper: files, symlinks and folders without a valid ownership marker are now all detected as existing entries before a provider record is created.

@@ -13,7 +13,10 @@ from mass_private_integrations.docker_api import (
     _APPLY_SCRIPT,
     _WORKSPACE_SCRIPT,
     MARKER_NAME,
+    ContainerInfo,
     DockerAdapter,
+    ExecResult,
+    WorkspaceInfo,
     _demultiplex,
 )
 from mass_private_integrations.models import utcnow
@@ -174,6 +177,48 @@ def test_upload_tar_contains_files_and_owned_marker(tmp_path: Path) -> None:
         assert json.loads(marker.read().decode())["package_hash"] == "abc123"
     assert "stage-1/new/demo/manifest.json" in names
     assert "stage-1/new/demo/sub/mod.py" in names
+
+
+async def test_apply_plan_stages_next_to_providers_not_in_tmp(tmp_path: Path) -> None:
+    class FakeClient:
+        def __init__(self) -> None:
+            self.upload_path: str | None = None
+            self.upload_data = b""
+            self.command: list[str] = []
+
+        async def upload_archive(self, container_id: str, path: str, data: bytes) -> None:
+            self.upload_path = path
+            self.upload_data = data
+
+        async def exec(
+            self, container_id: str, command: list[str], *, timeout_seconds: float = 30.0
+        ) -> ExecResult:
+            self.command = command
+            return ExecResult(0, '{"ok": true}', "")
+
+    source = tmp_path / "hash1"
+    source.mkdir()
+    (source / "manifest.json").write_text("{}", encoding="utf-8")
+    providers_dir = "/app/venv/lib/python3.14/site-packages/music_assistant/providers"
+    workspace = WorkspaceInfo(
+        container=ContainerInfo(id="a" * 64, name="ma", image="ma", running=True, status="running"),
+        python_executable="/app/venv/bin/python",
+        providers_dir=providers_dir,
+        managed={},
+        existing=[],
+    )
+    client = FakeClient()
+    adapter = DockerAdapter(client)  # type: ignore[arg-type]
+
+    await adapter.apply_plan(workspace, {"demo": source}, [])
+
+    assert client.upload_path == providers_dir
+    with tarfile.open(fileobj=io.BytesIO(client.upload_data), mode="r") as archive:
+        top = archive.getnames()[0].split("/", 1)[0]
+    assert top.startswith(".mass_private_integrations-")
+    assert client.command[4] == f"{providers_dir}/{top}"
+    assert "/tmp/" not in client.command[4]
+    assert client.command[5] == providers_dir
 
 
 def test_demultiplex_decodes_frames_and_falls_back_to_raw() -> None:

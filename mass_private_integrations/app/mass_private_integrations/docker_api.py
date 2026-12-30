@@ -470,9 +470,14 @@ class DockerAdapter:
         and may be replaced because the user explicitly requested an override.
         """
         container_id = workspace.container.id
-        stage = f"{STAGE_PREFIX}{uuid.uuid4().hex[:12]}"
+        # Stage next to providers instead of /tmp: the official Music Assistant
+        # add-on mounts /tmp as tmpfs, where Docker's archive upload is not
+        # visible to processes started by docker exec. The leading dot keeps
+        # Music Assistant and our workspace inspector from treating it as a provider.
+        providers_dir = workspace.providers_dir.rstrip("/")
+        stage = f".{STAGE_PREFIX}{uuid.uuid4().hex[:12]}"
         archive = self._build_upload_tar(stage, writes)
-        await self.client.upload_archive(container_id, "/tmp", archive)
+        await self.client.upload_archive(container_id, providers_dir, archive)
         plan = json.dumps(
             {
                 "write": sorted(writes),
@@ -487,7 +492,7 @@ class DockerAdapter:
                 "-I",
                 "-c",
                 _APPLY_SCRIPT,
-                f"/tmp/{stage}",
+                f"{providers_dir}/{stage}",
                 workspace.providers_dir,
                 plan,
             ],

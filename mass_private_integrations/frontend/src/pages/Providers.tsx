@@ -64,9 +64,20 @@ function typeIcon(type: string) {
   return <Music2 size={20} />;
 }
 
+function apiModeWarning(mode: Status["music_assistant"]["mode"]): string {
+  if (mode === "auth_error") {
+    return "The configured Music Assistant token was rejected or lacks administrator permissions.";
+  }
+  if (mode === "unverified") {
+    return "A Music Assistant API URL and token are configured, but they have not been verified.";
+  }
+  return "No verified Music Assistant administrator token is configured.";
+}
+
 export function ProvidersPage({ providers, status, settings, notify, refresh }: Props) {
   const [addOpen, setAddOpen] = useState(false);
   const [removeTarget, setRemoveTarget] = useState<ProviderView | null>(null);
+  const [confirmApply, setConfirmApply] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [checkingAll, setCheckingAll] = useState(false);
 
@@ -76,13 +87,25 @@ export function ProvidersPage({ providers, status, settings, notify, refresh }: 
     setCheckingAll(true);
     try {
       const { results } = await api.checkAllUpdates();
+      const failed = results.filter((item) => item.error);
       const available = results.filter((item) => item.update_available).length;
-      notify(
-        "success",
-        available > 0
-          ? `${available} update${available === 1 ? "" : "s"} available.`
-          : "All providers are up to date.",
-      );
+      if (failed.length > 0) {
+        const details = failed
+          .slice(0, 3)
+          .map((item) => `${item.domain}: ${item.message}`)
+          .join(" · ");
+        notify(
+          "error",
+          `${failed.length} update check${failed.length === 1 ? "" : "s"} failed. ${details}`,
+        );
+      } else {
+        notify(
+          "success",
+          available > 0
+            ? `${available} update${available === 1 ? "" : "s"} available.`
+            : "All providers are up to date.",
+        );
+      }
       await refresh();
     } catch (error) {
       notify("error", error instanceof Error ? error.message : "Update check failed.");
@@ -110,20 +133,29 @@ export function ProvidersPage({ providers, status, settings, notify, refresh }: 
     });
   }
 
-  function updateOne(provider: ProviderView) {
+  function updateOne(provider: ProviderView, force = false) {
     void run(`update:${provider.domain}`, async () => {
-      const result = await api.updateProvider(provider.domain);
+      const result = await api.updateProvider(provider.domain, force);
       const toast = syncToast(result.sync);
       notify(toast.kind, `${provider.name}: ${toast.text}`);
     });
   }
 
   function applyNow() {
+    setConfirmApply(false);
     void run("sync", async () => {
       const result = await api.sync(true);
       const toast = syncToast(result);
       notify(toast.kind, toast.text);
     });
+  }
+
+  function requestApply() {
+    if (status.music_assistant.playing) {
+      setConfirmApply(true);
+    } else {
+      applyNow();
+    }
   }
 
   function removeOne(provider: ProviderView) {
@@ -148,7 +180,7 @@ export function ProvidersPage({ providers, status, settings, notify, refresh }: 
         </button>
         <div className="spacer" />
         {pendingCount > 0 && (
-          <button type="button" className="btn" onClick={applyNow} disabled={busy === "sync"}>
+          <button type="button" className="btn" onClick={requestApply} disabled={busy === "sync"}>
             {busy === "sync" ? <Spinner size={14} /> : <RefreshCw size={14} />} Apply {pendingCount} pending
           </button>
         )}
@@ -162,7 +194,7 @@ export function ProvidersPage({ providers, status, settings, notify, refresh }: 
           <Alert
             tone="warning"
             actions={
-              <button type="button" className="btn small primary" onClick={applyNow} disabled={busy === "sync"}>
+              <button type="button" className="btn small primary" onClick={requestApply} disabled={busy === "sync"}>
                 Apply now and restart
               </button>
             }
@@ -171,7 +203,9 @@ export function ProvidersPage({ providers, status, settings, notify, refresh }: 
             {[...status.pending.providers, ...status.pending.removals].join(", ")}.
             {status.music_assistant.playing
               ? " Music is playing, so the automatic restart is deferred."
-              : " Restart Music Assistant to finish."}
+              : status.music_assistant.verified && !status.music_assistant.reachable
+                ? " Verified mode cannot reach the Music Assistant API, so the automatic restart is deferred."
+                : " Restart Music Assistant to finish."}
           </Alert>
         </div>
       )}
@@ -291,14 +325,26 @@ export function ProvidersPage({ providers, status, settings, notify, refresh }: 
                     <ExternalLink size={13} /> Source commit
                   </a>
                   <div className="spacer" />
-                  {!isFailedInstall && (
+                  {!isFailedInstall && !provider.removing && (
                     <button
                       type="button"
                       className="btn small"
                       onClick={() => checkOne(provider)}
-                      disabled={isBusy || provider.removing}
+                      disabled={isBusy}
                     >
                       {checkBusy ? <Spinner size={13} /> : <RefreshCw size={13} />} Check
+                    </button>
+                  )}
+                  {provider.failed_hash && provider.applied_hash && !provider.removing && (
+                    <button
+                      type="button"
+                      className="btn small"
+                      onClick={() => updateOne(provider, true)}
+                      disabled={isBusy}
+                      title="Retry the version that failed before, even though it is quarantined"
+                    >
+                      {updateBusy ? <Spinner size={13} /> : <RefreshCw size={13} />} Retry failed
+                      version
                     </button>
                   )}
                   {canUpdate && (
@@ -312,7 +358,7 @@ export function ProvidersPage({ providers, status, settings, notify, refresh }: 
                       {provider.update?.source.version_label}
                     </button>
                   )}
-                  {!isFailedInstall && provider.status !== "removing" && !canUpdate && (
+                  {!isFailedInstall && !provider.removing && (
                     <button
                       type="button"
                       className="btn small danger"
@@ -343,10 +389,35 @@ export function ProvidersPage({ providers, status, settings, notify, refresh }: 
       {addOpen && (
         <AddProviderModal
           hasGitHubToken={settings.github_token_set}
+          apiMode={status.music_assistant.mode}
           onClose={() => setAddOpen(false)}
           notify={notify}
           refresh={refresh}
         />
+      )}
+
+      {confirmApply && (
+        <Modal
+          narrow
+          title="Restart Music Assistant now?"
+          subtitle="Music is currently playing"
+          onClose={() => setConfirmApply(false)}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setConfirmApply(false)}>
+                Wait until playback stops
+              </button>
+              <button type="button" className="btn danger" onClick={applyNow}>
+                <RefreshCw size={14} /> Restart and apply
+              </button>
+            </>
+          }
+        >
+          <p style={{ marginTop: 0 }}>
+            Applying the pending changes restarts Music Assistant once and interrupts what is
+            playing. Automatic updates would wait; applying now is your explicit choice.
+          </p>
+        </Modal>
       )}
 
       {removeTarget && (
@@ -394,11 +465,13 @@ const REF_OPTIONS: { value: RefType; label: string; icon: ReactNode }[] = [
 
 function AddProviderModal({
   hasGitHubToken,
+  apiMode,
   onClose,
   notify,
   refresh,
 }: {
   hasGitHubToken: boolean;
+  apiMode: Status["music_assistant"]["mode"];
   onClose: () => void;
   notify: (kind: ToastKind, text: string) => void;
   refresh: () => Promise<void>;
@@ -457,17 +530,14 @@ function AddProviderModal({
       setError("Enter a GitHub repository URL or owner/repo.");
       return;
     }
-    if (refType !== "release" && !ref.trim()) {
-      setError(
-        refType === "branch"
-          ? "Enter a branch name, or leave blank to use the default branch."
-          : `Enter the ${refType} to follow.`,
-      );
-      if (refType !== "branch") return;
+    if (refType !== "release" && refType !== "branch" && !ref.trim()) {
+      setError(`Enter the ${refType} to follow.`);
+      return;
     }
     setInspecting(true);
     try {
       const response = await api.inspect(repository, refType, ref);
+      setError(null);
       setResult(response);
       setSelected(response.providers[0]?.domain ?? "");
       setTrusted(false);
@@ -685,6 +755,16 @@ function AddProviderModal({
             </div>
           )}
 
+          {apiMode !== "verified" && (
+            <div style={{ marginBottom: 14 }}>
+              <Alert tone="warning">
+                <strong>Basic mode.</strong> {apiModeWarning(apiMode)} Installation still works, but
+                playback checks, provider load verification and official-catalog collision checks
+                are not available.
+              </Alert>
+            </div>
+          )}
+
           <Alert tone="warning">
             <strong>Custom providers run outside the official catalog.</strong> Their approval,
             updates and support depend on their repository. The add-on validates the package
@@ -748,6 +828,16 @@ function AddProviderModal({
               </div>
             </label>
           ))}
+
+          {apiMode !== "verified" && (
+            <div style={{ marginTop: 14 }}>
+              <Alert tone="warning">
+                <strong>Basic mode.</strong> {apiModeWarning(apiMode)} Installation still works, but
+                playback checks, provider load verification and official-catalog collision checks
+                are not available.
+              </Alert>
+            </div>
+          )}
 
           {chosen && chosen.requirements.length > 0 && (
             <div style={{ marginTop: 14 }}>

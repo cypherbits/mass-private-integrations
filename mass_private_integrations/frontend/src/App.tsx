@@ -212,9 +212,13 @@ export default function App() {
             Music Assistant
             <small>
               {status.container.running
-                ? status.music_assistant.reachable
-                  ? "API ready"
-                  : "API optional"
+                ? status.music_assistant.verified
+                  ? status.music_assistant.reachable
+                    ? "verified"
+                    : "API waiting"
+                  : status.music_assistant.auth_error
+                    ? "token error"
+                    : "basic mode"
                 : status.container.id
                   ? "stopped"
                   : "not found"}

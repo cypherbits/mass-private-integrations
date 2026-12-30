@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 
-from .errors import MusicAssistantError
+from .errors import MusicAssistantAuthError, MusicAssistantError
 
 
 class MusicAssistantClient:
@@ -47,7 +47,7 @@ class MusicAssistantClient:
         except httpx.HTTPError as err:
             raise MusicAssistantError(f"Could not reach Music Assistant: {err}") from err
         if response.status_code in (401, 403):
-            raise MusicAssistantError(
+            raise MusicAssistantAuthError(
                 "Music Assistant rejected the token or it lacks administrator permissions."
             )
         try:
@@ -81,6 +81,29 @@ class MusicAssistantClient:
         if not isinstance(payload, list):
             raise MusicAssistantError("Music Assistant returned an unexpected provider list.")
         return [item for item in payload if isinstance(item, dict)]
+
+    async def get_provider_configs(self) -> list[dict[str, Any]]:
+        """Return configured provider instances, including their load status."""
+        payload = await self.call(
+            "config/providers", {"include_unavailable": True, "include_values": False}
+        )
+        if not isinstance(payload, list):
+            raise MusicAssistantError(
+                "Music Assistant returned an unexpected provider config list."
+            )
+        return [item for item in payload if isinstance(item, dict)]
+
+    async def verify_admin(self) -> list[dict[str, Any]]:
+        """Prove that the URL and token can read administrator-only endpoints.
+
+        ``info`` is deliberately unauthenticated in Music Assistant, so it must
+        never be used to decide whether a token works. The manifest and queue
+        endpoints both require scopes that an administrator token has and an
+        invalid or under-privileged token does not.
+        """
+        manifests = await self.get_manifests()
+        await self.is_playing()
+        return manifests
 
     async def is_playing(self) -> bool:
         """Return True when any Music Assistant queue reports active playback."""

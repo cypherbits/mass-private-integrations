@@ -172,12 +172,16 @@ def extract_providers(data: bytes) -> list[ProviderPackage]:
     )
 
     packages: dict[str, ProviderPackage] = {}
+    rejected: list[str] = []
     for manifest_path in manifests:
         parts = PurePosixPath(manifest_path).parts
+        explicit = False
         if len(parts) == 2:
             folder_parts = (parts[0],)
+            explicit = parts[0] == "provider"
         elif len(parts) == 3 and parts[0] == "providers":
             folder_parts = parts[:2]
+            explicit = True
         else:
             continue
         folder = "/".join(folder_parts)
@@ -190,9 +194,18 @@ def extract_providers(data: bytes) -> list[ProviderPackage]:
         }
         if not folder_files:
             continue
-        if _MARKER_NAME in folder_files:
-            raise ArchiveError(f"{folder}: the provider contains a reserved marker filename.")
-        manifest = _validate_manifest(folder_files["manifest.json"], folder_name)
+        try:
+            if _MARKER_NAME in folder_files:
+                raise ArchiveError(f"{folder}: the provider contains a reserved marker filename.")
+            manifest = _validate_manifest(folder_files["manifest.json"], folder_name)
+        except ArchiveError as err:
+            if explicit:
+                raise
+            # A top-level folder such as frontend/manifest.json may be a web app
+            # manifest or an example, not a Music Assistant provider. Ignore it
+            # when other valid providers exist and report it only if none do.
+            rejected.append(str(err))
+            continue
         domain = manifest["domain"]
         if domain in packages:
             raise ArchiveError(f"The archive contains two providers with the domain {domain!r}.")
@@ -208,8 +221,11 @@ def extract_providers(data: bytes) -> list[ProviderPackage]:
         )
 
     if not packages:
+        detail = ""
+        if rejected:
+            detail = " Rejected candidates: " + "; ".join(rejected[:3])
         raise ArchiveError(
             "No Music Assistant provider was found. Expected <domain>/manifest.json, "
-            "providers/<domain>/manifest.json or provider/manifest.json."
+            f"providers/<domain>/manifest.json or provider/manifest.json.{detail}"
         )
     return sorted(packages.values(), key=lambda package: package.domain)

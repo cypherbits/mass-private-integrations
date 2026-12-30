@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
 from copy import deepcopy
@@ -20,6 +21,7 @@ from .errors import (
     ConflictError,
     DockerError,
     GitHubError,
+    MusicAssistantAuthError,
     MusicAssistantError,
     NotFoundError,
 )
@@ -64,9 +66,11 @@ class Runtime:
     workspace: WorkspaceInfo | None = None
     ma_configured: bool = False
     ma_reachable: bool = False
-    # True once the saved URL and token have worked; keeps manifest verification
-    # active while the container is restarting and the API is briefly unreachable.
+    # True once the saved URL and token have passed an authenticated admin check.
+    # It survives a temporary outage (and add-on restarts through the stored
+    # fingerprint) so verified mode does not silently degrade to basic mode.
     ma_verified: bool = False
+    ma_auth_error: bool = False
     ma_error: str | None = None
     ma_info: dict[str, Any] = field(default_factory=dict)
     playing: bool = False
@@ -95,6 +99,10 @@ class ManagerService:
         self.secrets: Secrets = store.load_secrets()
         self.state: State = store.load_state()
         self.runtime = Runtime()
+        fingerprint = self._ma_fingerprint()
+        self.runtime.ma_verified = bool(
+            fingerprint and self.settings.ma_verified_fingerprint == fingerprint
+        )
         self.github.set_token(self.secrets.github_token or None)
         self._lock = asyncio.Lock()
 
@@ -123,6 +131,25 @@ class ManagerService:
         if not self.settings.ma_url or not self.secrets.ma_token:
             return None
         return self.ma_factory(self.settings.ma_url, self.secrets.ma_token)
+
+    def _ma_fingerprint(self) -> str:
+        """Hash the URL and token pair without storing either value twice."""
+        if not self.settings.ma_url or not self.secrets.ma_token:
+            return ""
+        raw = f"{self.settings.ma_url}\0{self.secrets.ma_token}".encode()
+        return hashlib.sha256(raw).hexdigest()
+
+    def _remember_ma_verification(self, fingerprint: str) -> None:
+        self.runtime.ma_verified = True
+        if self.settings.ma_verified_fingerprint != fingerprint:
+            self.settings.ma_verified_fingerprint = fingerprint
+            self.store.save_settings(self.settings)
+
+    def _forget_ma_verification(self) -> None:
+        self.runtime.ma_verified = False
+        if self.settings.ma_verified_fingerprint:
+            self.settings.ma_verified_fingerprint = ""
+            self.store.save_settings(self.settings)
 
     def _settings_view(self) -> SettingsView:
         return SettingsView(
@@ -173,6 +200,8 @@ class ManagerService:
                 new_settings.ma_url != self.settings.ma_url
                 or new_secrets.ma_token != self.secrets.ma_token
             ):
+                # A different URL or token must prove itself again.
+                new_settings.ma_verified_fingerprint = ""
                 self.runtime.ma_verified = False
 
             self.settings = new_settings
@@ -201,10 +230,15 @@ class ManagerService:
         client = MusicAssistantClient(url, token)
         try:
             info = await client.get_info()
+            # info is unauthenticated in Music Assistant. Only an authenticated
+            # administrator endpoint proves that the token actually works.
+            manifests = await client.verify_admin()
             return {
                 "server_version": info.get("server_version"),
                 "name": info.get("name"),
                 "homeassistant_addon": info.get("homeassistant_addon"),
+                "verified": True,
+                "provider_count": len(manifests),
             }
         except MusicAssistantError as err:
             raise AppError(str(err), code="music_assistant_error") from err
@@ -222,6 +256,7 @@ class ManagerService:
         runtime.workspace = None
         runtime.ma_configured = bool(self.settings.ma_url and self.secrets.ma_token)
         runtime.ma_reachable = False
+        runtime.ma_auth_error = False
         runtime.playing = False
         runtime.ma_info = {}
 
@@ -246,18 +281,36 @@ class ManagerService:
         if runtime.ma_configured:
             client = self._ma_client()
             assert client is not None
+            fingerprint = self._ma_fingerprint()
+            # A previously verified URL + token pair stays trusted while MA is
+            # briefly unreachable (for example while its container restarts).
+            runtime.ma_verified = bool(
+                fingerprint and self.settings.ma_verified_fingerprint == fingerprint
+            )
             try:
-                runtime.ma_info = await client.get_info()
+                info = await client.get_info()
+                # Reading manifests is authenticated and requires an admin scope.
+                await client.get_manifests()
+                runtime.ma_info = info
                 runtime.ma_reachable = True
-                runtime.ma_verified = True
+                self._remember_ma_verification(fingerprint)
                 try:
                     runtime.playing = await client.is_playing()
-                except MusicAssistantError:
+                except MusicAssistantError as err:
                     runtime.playing = False
+                    runtime.ma_error = f"Playback state unavailable: {err}"
+            except MusicAssistantAuthError as err:
+                runtime.ma_auth_error = True
+                runtime.ma_error = str(err)
+                self._forget_ma_verification()
             except MusicAssistantError as err:
+                # Unreachable does not forget a valid verification; it only makes
+                # this check fail. With no prior verification, basic mode applies.
                 runtime.ma_error = str(err)
             finally:
                 await client.aclose()
+        else:
+            runtime.ma_verified = False
         return runtime
 
     async def _manifests(self, client: MusicAssistantClient) -> list[dict[str, Any]]:
@@ -401,6 +454,15 @@ class ManagerService:
             raise NotFoundError(f"Provider {domain!r} is not managed by this add-on.")
         return record
 
+    @staticmethod
+    def _apply_package_metadata(record: ProviderRecord, package: ProviderPackage) -> None:
+        """Keep the displayed manifest metadata in step with the target version."""
+        record.name = package.name
+        record.description = package.description
+        record.provider_type = package.provider_type
+        record.manifest_version = package.manifest_version
+        record.requirements = list(package.requirements)
+
     def provider_view(self, domain: str) -> ProviderView:
         record = self._get_record(domain)
         view = ProviderView(
@@ -465,6 +527,17 @@ class ManagerService:
             "music_assistant": {
                 "configured": runtime.ma_configured,
                 "reachable": runtime.ma_reachable,
+                "verified": runtime.ma_verified,
+                "auth_error": runtime.ma_auth_error,
+                "mode": (
+                    "disabled"
+                    if not runtime.ma_configured
+                    else "verified"
+                    if runtime.ma_verified
+                    else "auth_error"
+                    if runtime.ma_auth_error
+                    else "unverified"
+                ),
                 "error": runtime.ma_error,
                 "url": self.settings.ma_url,
                 "playing": runtime.playing,
@@ -509,6 +582,12 @@ class ManagerService:
             raise ConflictError(
                 f"A provider folder named {domain!r} already exists in Music Assistant and was "
                 "not installed by this add-on. It will not be overwritten."
+            )
+        if self.runtime.ma_verified and not self.runtime.ma_reachable:
+            raise ConflictError(
+                "Verified mode could not reach the Music Assistant API to check for provider "
+                "collisions. Try again when the API is reachable, or clear the API token to "
+                "use basic mode."
             )
         if self.runtime.ma_reachable:
             client = self._ma_client()
@@ -612,6 +691,7 @@ class ManagerService:
                 return UpdateCheckResult(domain=domain, update_available=False, message=message)
             if apply:
                 self.packages.save(package)
+                self._apply_package_metadata(record, package)
                 record.source = source
                 record.target_hash = package.package_hash
                 record.update = None
@@ -644,6 +724,7 @@ class ManagerService:
                 result = await self._reconcile_locked(force=False, reason="apply", actor=actor)
                 return {"provider": self.provider_view(domain), "sync": result, "message": message}
             self.packages.save(package)
+            self._apply_package_metadata(record, package)
             record.source = source
             record.target_hash = package.package_hash
             record.update = None
@@ -672,7 +753,12 @@ class ManagerService:
                     source, package, message = await self._resolve_update_locked(record)
                 except (AppError, GitHubError) as err:
                     results.append(
-                        UpdateCheckResult(domain=domain, update_available=False, message=str(err))
+                        UpdateCheckResult(
+                            domain=domain,
+                            update_available=False,
+                            message=str(err),
+                            error=True,
+                        )
                     )
                     continue
                 if package is None or source is None:
@@ -685,6 +771,7 @@ class ManagerService:
                     continue
                 if apply:
                     self.packages.save(package)
+                    self._apply_package_metadata(record, package)
                     record.source = source
                     record.target_hash = package.package_hash
                     record.update = None
@@ -769,18 +856,68 @@ class ManagerService:
         removes = sorted(domain for domain in workspace.managed if domain not in desired)
         return desired, writes, removes
 
-    async def _is_playing_safely(self) -> bool:
+    async def _playback_state(self) -> bool | None:
+        """Return playback state, or None when verified mode cannot determine it.
+
+        In basic mode (no verified API) the add-on behaves like a container-level
+        installer and returns False: there is no playback detection to consult.
+        """
+        if not self.runtime.ma_verified:
+            return False
         client = self._ma_client()
         if client is None:
             return False
         try:
             playing = await client.is_playing()
-        except MusicAssistantError:
-            return False
+        except MusicAssistantAuthError as err:
+            self.runtime.ma_auth_error = True
+            self.runtime.ma_error = str(err)
+            self._forget_ma_verification()
+            return None
+        except MusicAssistantError as err:
+            self.runtime.ma_error = f"Playback state unavailable: {err}"
+            return None
         finally:
             await client.aclose()
         self.runtime.playing = playing
         return playing
+
+    @staticmethod
+    def _config_verification_error(
+        desired: dict[str, str],
+        configs: list[dict[str, Any]],
+        pre_configs: list[dict[str, Any]] | None,
+    ) -> str | None:
+        """Compare provider instance statuses before and after a restart.
+
+        Manifests are registered before a provider module is imported, so a
+        broken update can still appear in ``providers/manifests``. Configured,
+        enabled instances that move into the ``error`` state (or stay loading
+        longer than the timeout) are what actually proves the update failed.
+        """
+        before: dict[tuple[str, str], str] = {}
+        for item in pre_configs or []:
+            key = (str(item.get("domain")), str(item.get("instance_id") or ""))
+            before[key] = str(item.get("status") or "").lower()
+        for item in configs:
+            domain = str(item.get("domain") or "")
+            if domain not in desired or item.get("enabled") is False:
+                continue
+            status = str(item.get("status") or "").lower()
+            if not status:
+                continue
+            key = (domain, str(item.get("instance_id") or ""))
+            previous = before.get(key)
+            if status == "loading" and previous != "loading":
+                return f"provider {domain} is still loading"
+            if status == "error" and previous != "error":
+                last_error = item.get("last_error")
+                if isinstance(last_error, dict):
+                    detail = str(last_error.get("message") or "")
+                else:
+                    detail = str(last_error or "")
+                return f"provider {domain} failed to load" + (f": {detail}" if detail else "")
+        return None
 
     async def _verify_after_restart(
         self,
@@ -788,6 +925,7 @@ class ManagerService:
         desired: dict[str, str],
         removed: list[str],
         ma_verify: bool,
+        pre_configs: list[dict[str, Any]] | None = None,
     ) -> None:
         await self.docker.wait_running(
             container_id, timeout_seconds=float(self.settings.health_timeout_seconds)
@@ -806,18 +944,23 @@ class ManagerService:
                 break
             try:
                 manifests = await self._manifests(client)
+                configs = await client.get_provider_configs()
             except MusicAssistantError as err:
                 last_error = str(err)
             else:
                 domains = {str(item.get("domain")) for item in manifests}
                 missing = sorted(set(desired) - domains)
                 still_present = sorted(set(removed) & domains)
-                if not missing and not still_present:
-                    return
-                last_error = (
-                    f"missing providers: {missing or 'none'}; "
-                    f"removals still present: {still_present or 'none'}"
-                )
+                if missing or still_present:
+                    last_error = (
+                        f"missing providers: {missing or 'none'}; "
+                        f"removals still present: {still_present or 'none'}"
+                    )
+                else:
+                    config_error = self._config_verification_error(desired, configs, pre_configs)
+                    if config_error is None:
+                        return
+                    last_error = config_error
             finally:
                 await client.aclose()
             remaining = deadline - time.monotonic()
@@ -830,6 +973,7 @@ class ManagerService:
         snapshot: dict[str, ProviderRecord],
         workspace: WorkspaceInfo,
         ma_verify: bool,
+        pre_configs: list[dict[str, Any]] | None,
         failure: str,
         actor: str | None,
         reason: str,
@@ -887,7 +1031,9 @@ class ManagerService:
                         raise DockerError(f"Rollback package for {package_hash} is missing.")
                 await self.docker.apply_plan(rollback_workspace, writes, removes)
                 await self.docker.restart(container_id)
-                await self._verify_after_restart(container_id, desired, removes, ma_verify)
+                await self._verify_after_restart(
+                    container_id, desired, removes, ma_verify, pre_configs
+                )
             # A successful rollback is a stable state; clear backoff so the provider
             # is not retried automatically with the same bad version.
             for record in self.state.providers.values():
@@ -1004,17 +1150,30 @@ class ManagerService:
                     )
                 )
 
-        if not force and await self._is_playing_safely():
-            return finish(
-                SyncResult(
-                    action="deferred_playback",
-                    message=(
-                        "Music is playing in Music Assistant. The restart was deferred; apply "
-                        "the change now or wait until playback stops."
-                    ),
-                    changed=affected,
+        if not force:
+            playing = await self._playback_state()
+            if playing is None:
+                return finish(
+                    SyncResult(
+                        action="deferred_api",
+                        message=(
+                            "The Music Assistant API could not confirm the playback state. "
+                            "The restart was deferred; apply the change now to restart anyway."
+                        ),
+                        changed=affected,
+                    )
                 )
-            )
+            if playing:
+                return finish(
+                    SyncResult(
+                        action="deferred_playback",
+                        message=(
+                            "Music is playing in Music Assistant. The restart was deferred; apply "
+                            "the change now or wait until playback stops."
+                        ),
+                        changed=affected,
+                    )
+                )
 
         for domain, path in writes.items():
             if not path.is_dir():
@@ -1022,20 +1181,32 @@ class ManagerService:
                 self._log("sync", message, target=domain, status="error", actor=actor)
                 return finish(SyncResult(action="error", message=message, changed=affected))
 
-        ma_verify = bool(
-            self._ma_client() is not None and (runtime.ma_reachable or runtime.ma_verified)
-        )
+        ma_verify = bool(self._ma_client() is not None and runtime.ma_verified)
+        pre_configs: list[dict[str, Any]] | None = None
+        if ma_verify:
+            client = self._ma_client()
+            if client is not None:
+                try:
+                    pre_configs = await client.get_provider_configs()
+                except MusicAssistantError as err:
+                    _LOGGER.warning("Could not read provider configs before applying: %s", err)
+                finally:
+                    await client.aclose()
         snapshot = deepcopy(records)
         try:
             await self.docker.apply_plan(workspace, writes, removes)
             await self.docker.restart(workspace.container.id)
-            await self._verify_after_restart(workspace.container.id, desired, removes, ma_verify)
+            await self._verify_after_restart(
+                workspace.container.id, desired, removes, ma_verify, pre_configs
+            )
         except Exception as err:  # noqa: BLE001 - rollback must run for any failure
             _LOGGER.exception("Applying provider changes failed")
             failure = str(err)
             message = f"Could not apply provider changes: {failure}"
             self._log("sync", message, status="error", actor=actor)
-            await self._rollback(snapshot, workspace, ma_verify, failure, actor, reason)
+            await self._rollback(
+                snapshot, workspace, ma_verify, pre_configs, failure, actor, reason
+            )
             return finish(
                 SyncResult(
                     action="error",

@@ -57,3 +57,7 @@ class DockerUnavailableError(DockerError):
 
 class MusicAssistantError(Exception):
     """The Music Assistant API could not complete a command."""
+
+
+class MusicAssistantAuthError(MusicAssistantError):
+    """Music Assistant rejected the token or it lacks administrator permissions."""

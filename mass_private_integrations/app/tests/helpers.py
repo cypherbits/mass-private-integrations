@@ -12,6 +12,7 @@ from mass_private_integrations.docker_api import ContainerInfo, WorkspaceInfo
 from mass_private_integrations.errors import (
     DockerError,
     DockerUnavailableError,
+    MusicAssistantAuthError,
     MusicAssistantError,
 )
 from mass_private_integrations.models import SourceInfo
@@ -61,11 +62,14 @@ def provider_tarball(
     *,
     layout: str = "top",
     marker: str = "v1",
+    name: str = "Sample Music",
     requirements: list[str] | None = None,
     version: str | None = None,
     top: str = "repo-abc1234",
 ) -> bytes:
-    files = provider_files(domain, marker=marker, requirements=requirements, version=version)
+    files = provider_files(
+        domain, name=name, marker=marker, requirements=requirements, version=version
+    )
     if layout == "providers":
         remapped = {}
         for path, content in files.items():
@@ -102,6 +106,8 @@ class FakeDocker:
         self.restart_count = 0
         self.restart_errors_remaining = 0
         self.broken_hashes: set[str] = set()
+        # Package hashes whose configured provider instance fails to load.
+        self.broken_config_hashes: set[str] = set()
         self.apply_error: str | None = None
         self.workspace_calls = 0
 
@@ -190,6 +196,10 @@ class FakeMA:
         self.docker = docker
         self.playing = False
         self.info = {"server_version": "2.11.3", "name": "Music Assistant"}
+        self.auth_error = False
+        self.playback_error = False
+        self.configured_domains: set[str] = set()
+        self.loading_hashes: set[str] = set()
 
     def _broken(self) -> bool:
         return any(
@@ -198,18 +208,63 @@ class FakeMA:
         )
 
     async def get_info(self) -> dict[str, Any]:
+        # info is unauthenticated in Music Assistant and stays available even
+        # when the token is rejected; auth errors surface on protected commands.
         if self._broken():
             raise MusicAssistantError("Could not reach Music Assistant: connection refused")
         return self.info
 
     async def get_manifests(self) -> list[dict[str, Any]]:
+        if self.auth_error:
+            raise MusicAssistantAuthError(
+                "Music Assistant rejected the token or it lacks administrator permissions."
+            )
         if self._broken():
             raise MusicAssistantError("Could not reach Music Assistant: connection refused")
         domains = set(self.docker.builtin) | set(self.docker.existing)
         domains |= set(self.docker.native) | set(self.docker.managed)
         return [{"domain": domain, "name": domain} for domain in sorted(domains)]
 
+    async def get_provider_configs(self) -> list[dict[str, Any]]:
+        if self.auth_error:
+            raise MusicAssistantAuthError(
+                "Music Assistant rejected the token or it lacks administrator permissions."
+            )
+        if self._broken():
+            raise MusicAssistantError("Could not reach Music Assistant: connection refused")
+        configs: list[dict[str, Any]] = []
+        for domain, (package_hash, _files) in sorted(self.docker.managed.items()):
+            if domain not in self.configured_domains:
+                continue
+            if package_hash in self.loading_hashes:
+                status, last_error = "loading", None
+            elif package_hash in self.docker.broken_config_hashes:
+                status, last_error = "error", {"message": "import failed"}
+            else:
+                status, last_error = "loaded", None
+            configs.append(
+                {
+                    "domain": domain,
+                    "instance_id": f"{domain}_instance",
+                    "enabled": True,
+                    "status": status,
+                    "last_error": last_error,
+                }
+            )
+        return configs
+
+    async def verify_admin(self) -> list[dict[str, Any]]:
+        manifests = await self.get_manifests()
+        await self.is_playing()
+        return manifests
+
     async def is_playing(self) -> bool:
+        if self.auth_error:
+            raise MusicAssistantAuthError(
+                "Music Assistant rejected the token or it lacks administrator permissions."
+            )
+        if self.playback_error:
+            raise MusicAssistantError("Could not reach Music Assistant: connection refused")
         return self.playing
 
     async def aclose(self) -> None:
@@ -288,7 +343,12 @@ class FakeGitHub:
         )
 
     async def download_tarball(self, repository: str, ref: str) -> bytes:
-        return self.tarballs[(parse_repository(repository), ref)]
+        key = (parse_repository(repository), ref)
+        if key not in self.tarballs:
+            from mass_private_integrations.errors import GitHubError
+
+            raise GitHubError("simulated download failure")
+        return self.tarballs[key]
 
     async def list_repositories(self) -> list[dict[str, Any]]:
         return self.repositories

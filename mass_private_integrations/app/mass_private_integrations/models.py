@@ -83,6 +83,9 @@ class Settings(BaseModel):
     auto_apply_updates: bool = False
     reconcile_interval_seconds: int = Field(default=15, ge=5, le=300)
     health_timeout_seconds: int = Field(default=60, ge=15, le=300)
+    # Non-secret hash of the URL + token pair that passed an authenticated check.
+    # It lets verified mode survive an add-on restart while MA is still starting.
+    ma_verified_fingerprint: str = ""
 
     @field_validator("ma_url")
     @classmethod
@@ -156,7 +159,9 @@ class ProviderCandidateInfo(BaseModel):
 class SyncResult(BaseModel):
     """Outcome of one reconciliation attempt."""
 
-    action: Literal["noop", "applied", "deferred_playback", "deferred_stopped", "error"]
+    action: Literal[
+        "noop", "applied", "deferred_playback", "deferred_api", "deferred_stopped", "error"
+    ]
     message: str
     restarted: bool = False
     changed: list[str] = Field(default_factory=list)
@@ -226,6 +231,7 @@ class UpdateCheckResult(BaseModel):
     domain: str
     update_available: bool
     message: str
+    error: bool = False
 
 
 class SyncRequest(BaseModel):

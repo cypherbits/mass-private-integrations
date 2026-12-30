@@ -144,7 +144,7 @@ async def test_failed_update_rolls_back_and_quarantines(env) -> None:
     tarball_v2 = add_branch(env, commit=C2, marker="v2")
     new_hash = extract_providers(tarball_v2)[0].package_hash
     env.docker.broken_hashes.add(new_hash)
-    env.service.settings.health_timeout_seconds = 0.3
+    env.service.settings.health_timeout_seconds = 1
 
     result = await env.service.update_provider(DOMAIN, "tester")
     assert result["sync"].action == "error"
@@ -176,7 +176,7 @@ async def test_failed_new_install_is_rolled_back_and_can_be_removed(env) -> None
     tarball = add_release(env)
     broken_hash = extract_providers(tarball)[0].package_hash
     env.docker.broken_hashes.add(broken_hash)
-    env.service.settings.health_timeout_seconds = 0.3
+    env.service.settings.health_timeout_seconds = 1
 
     result = await env.service.install(request_for_release(), "tester")
     assert result["sync"].action == "error"

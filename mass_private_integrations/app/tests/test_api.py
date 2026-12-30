@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from mass_private_integrations.main import create_app
@@ -106,6 +107,30 @@ def test_inspect_install_status_and_remove_flow(env, tmp_path) -> None:
 
         activity = client.get("/api/activity", headers=HEADERS).json()
         assert activity[0]["actor"] == "alice"
+
+
+def test_validation_errors_are_plain_strings(env, tmp_path) -> None:
+    with make_client(env, tmp_path) as client:
+        response = client.put(
+            "/api/settings", headers=HEADERS, json={"auto_check_interval_hours": 0}
+        )
+        assert response.status_code == 422
+        payload = response.json()
+        assert isinstance(payload["detail"], str)
+        assert "auto_check_interval_hours" in payload["detail"]
+        assert payload["code"] == "validation_error"
+
+
+def test_addon_mode_refuses_to_start_without_frontend_assets(env, tmp_path) -> None:
+    missing = tmp_path / "missing-static"
+    app = create_app(
+        env.service,
+        static_dir=missing,
+        require_ingress=True,
+        start_background=False,
+    )
+    with pytest.raises(RuntimeError, match="Frontend assets are missing"), TestClient(app):
+        pass
 
 
 def test_api_errors_are_user_friendly(env, tmp_path) -> None:

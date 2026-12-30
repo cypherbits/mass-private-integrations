@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.1
+
+- Fixed the web interface showing "The frontend has not been built": the S6 base image dropped the Dockerfile environment before starting `run.sh`, so the backend never saw `MASS_STATIC_DIR` or `MASS_REQUIRE_INGRESS`.
+- Restored the Ingress header guard that was disabled by the same environment issue.
+- Normalized `run.sh` line endings and added `.gitattributes` so Windows checkouts build cleanly.
+- The add-on now refuses to start in add-on mode if the frontend assets are missing.
+- Added a container smoke test to CI: served UI, JS asset, and Ingress guard.
+- Music Assistant API stays optional with two explicit modes:
+  - Basic mode without a verified token: Docker-based install, update, remove and re-sync.
+  - Verified mode with an administrator token validated against authenticated endpoints: playback-aware deferral, manifest and configured-instance health checks, rollback and official-catalog collision checks.
+- A rejected token now falls back to basic mode instead of causing rollback loops. A previously verified token remains trusted through a temporary Music Assistant outage.
+- Health verification now also inspects configured provider instances through `config/providers`, so an update that loads but errors during setup is rolled back.
+- Automatic restarts are deferred when verified mode cannot determine the playback state.
+- Validation errors from the API are returned as readable strings and parsed safely by the GUI.
+- Added a GUI action to retry a quarantined version.
+- Remove is now available while an update is offered.
+- "Check all updates" now reports failed checks instead of claiming everything is up to date.
+- Provider metadata (name, description, requirements, manifest version) is refreshed after updates.
+- Unrelated top-level manifests such as a PWA `frontend/manifest.json` no longer break repository inspection.
+- Applying pending changes during playback now asks for confirmation.
+- Blank default branch no longer leaves a stale warning during inspection.
+- The "First provider installed" checklist item now counts only installed providers.
+
 ## 0.1.0
 
 - First release of the custom provider lane.

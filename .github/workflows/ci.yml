@@ -44,3 +44,28 @@ jobs:
             --build-arg BUILD_FROM=ghcr.io/home-assistant/amd64-base:3.24 \
             -t mass-private-integrations:ci \
             mass_private_integrations
+      - name: Smoke test the add-on entrypoint and Ingress guard
+        run: |
+          set -euo pipefail
+          docker run -d --name mpi-ci -p 18099:8099 mass-private-integrations:ci
+          trap 'docker logs mpi-ci || true; docker rm -f mpi-ci >/dev/null 2>&1 || true' EXIT
+          ready=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18099/healthz >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" = 1
+          html=$(curl -fsS http://127.0.0.1:18099/)
+          echo "$html" | grep -q 'id="root"'
+          if echo "$html" | grep -q 'frontend has not been built'; then
+            echo "The add-on served the missing-frontend fallback"
+            exit 1
+          fi
+          asset=$(echo "$html" | grep -oE 'assets/index-[^"]+\.js' | head -n 1)
+          test -n "$asset"
+          curl -fsS -o /dev/null "http://127.0.0.1:18099/$asset"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18099/api/status)" = 403
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Remote-User-Id: ci' http://127.0.0.1:18099/api/status)" = 200

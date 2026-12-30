@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   Activity,
   ArrowRight,
@@ -13,7 +14,7 @@ import {
   Terminal,
 } from "lucide-react";
 import type { ActivityEntry, ProviderView, Settings, Status } from "../types";
-import { Alert, Badge, formatDate, StatusBadge } from "../ui";
+import { Alert, Badge, formatDate, Modal, StatusBadge } from "../ui";
 
 type Page = "overview" | "providers" | "activity" | "settings";
 
@@ -36,11 +37,21 @@ export function DashboardPage({
   onSync,
   onNavigate,
 }: Props) {
+  const [confirmSync, setConfirmSync] = useState(false);
   const dockerOk = status.docker.available;
   const containerOk = dockerOk && Boolean(status.container.id) && status.container.running;
   const githubOk = settings.github_token_set;
-  const firstProvider = status.providers.managed > 0;
+  const firstProvider = status.providers.installed > 0;
   const pendingCount = status.pending.providers.length + status.pending.removals.length;
+  const ma = status.music_assistant;
+
+  function requestSync() {
+    if (ma.playing) {
+      setConfirmSync(true);
+    } else {
+      onSync(true);
+    }
+  }
   const attention = providers.filter((provider) =>
     ["failed", "quarantined", "attention"].includes(provider.status),
   );
@@ -75,13 +86,17 @@ export function DashboardPage({
           </div>
           <div className="stat-detail">
             {containerOk ? (
-              <>
-                {status.music_assistant.configured
-                  ? status.music_assistant.reachable
-                    ? `API connected${status.music_assistant.server_version ? ` · v${status.music_assistant.server_version}` : ""}`
-                    : "API not reachable — playback checks are skipped"
-                  : "API not configured — playback checks are skipped"}
-              </>
+              ma.verified ? (
+                ma.reachable
+                  ? `Verified API${ma.server_version ? ` · v${ma.server_version}` : ""} · playback checks on`
+                  : "Verified mode · API temporarily unreachable"
+              ) : ma.auth_error ? (
+                "Token rejected — basic mode"
+              ) : ma.configured ? (
+                "API not verified — basic mode"
+              ) : (
+                "Basic mode — API not configured"
+              )
             ) : (
               (status.docker.error ?? "Start the Music Assistant add-on.")
             )}
@@ -139,7 +154,7 @@ export function DashboardPage({
                 <button
                   type="button"
                   className="btn small primary"
-                  onClick={() => onSync(true)}
+                  onClick={requestSync}
                   disabled={syncBusy}
                 >
                   {syncBusy ? "Applying…" : "Apply now and restart Music Assistant"}
@@ -156,9 +171,11 @@ export function DashboardPage({
               ...status.pending.removals.map((domain) => `${domain} (remove)`),
             ].join(", ")}
             .{" "}
-            {status.music_assistant.playing
+            {ma.playing
               ? "Music is playing in Music Assistant, so the automatic restart is deferred."
-              : "Applying restarts Music Assistant once."}
+              : ma.verified && !ma.reachable
+                ? "Verified mode cannot reach the Music Assistant API, so the automatic restart is deferred."
+                : "Applying restarts Music Assistant once."}
           </Alert>
         </div>
       )}
@@ -395,6 +412,37 @@ export function DashboardPage({
         <div style={{ marginTop: 18 }} className="row muted small-text">
           <CircleAlert size={14} /> Custom provider changes need a running Music Assistant container.
         </div>
+      )}
+
+      {confirmSync && (
+        <Modal
+          narrow
+          title="Restart Music Assistant now?"
+          subtitle="Music is currently playing"
+          onClose={() => setConfirmSync(false)}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setConfirmSync(false)}>
+                Wait until playback stops
+              </button>
+              <button
+                type="button"
+                className="btn danger"
+                onClick={() => {
+                  setConfirmSync(false);
+                  onSync(true);
+                }}
+              >
+                <RefreshCw size={14} /> Restart and apply
+              </button>
+            </>
+          }
+        >
+          <p style={{ marginTop: 0 }}>
+            Applying the pending changes restarts Music Assistant once and interrupts what is
+            playing. Automatic updates would wait; applying now is your explicit choice.
+          </p>
+        </Modal>
       )}
     </>
   );

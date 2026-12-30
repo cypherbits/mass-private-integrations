@@ -109,6 +109,28 @@ def test_rejects_path_traversal() -> None:
         extract_providers(buffer.getvalue())
 
 
+def test_ignores_unrelated_web_app_manifest_when_a_provider_exists() -> None:
+    files = provider_files("real_provider")
+    files["frontend/manifest.json"] = '{"name": "Web app", "short_name": "app"}'
+    packages = extract_providers(make_tarball(files))
+    assert [package.domain for package in packages] == ["real_provider"]
+
+
+def test_reports_rejected_candidates_when_no_provider_is_valid() -> None:
+    with pytest.raises(ArchiveError, match="Rejected candidates"):
+        extract_providers(make_tarball({"frontend/manifest.json": '{"name": "Web app"}'}))
+
+
+def test_explicit_provider_layout_still_reports_invalid_manifest() -> None:
+    files = provider_files("demo")
+    remapped = {
+        f"providers/demo/{path.split('/', 1)[1]}": content for path, content in files.items()
+    }
+    remapped["providers/demo/manifest.json"] = "{broken"
+    with pytest.raises(ArchiveError, match="not valid JSON"):
+        extract_providers(make_tarball(remapped))
+
+
 def test_skips_symlinks() -> None:
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:

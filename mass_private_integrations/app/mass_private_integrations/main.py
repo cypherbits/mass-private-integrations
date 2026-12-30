@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from .api import router
@@ -87,6 +88,14 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         tasks: list[asyncio.Task[None]] = []
+        if require_ingress and (static_dir is None or not (static_dir / "index.html").is_file()):
+            # Add-on mode must not come up with a broken web interface. Failing
+            # at startup makes this visible in the Supervisor log and in CI.
+            raise RuntimeError(
+                "Frontend assets are missing (expected index.html in "
+                f"{static_dir or 'an unset static directory'}). "
+                "Check MASS_STATIC_DIR and the add-on image."
+            )
         try:
             await service.refresh_environment()
         except Exception:  # noqa: BLE001
@@ -146,6 +155,17 @@ def create_app(
         return JSONResponse(
             status_code=err.status_code, content={"detail": err.message, "code": err.code}
         )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error_handler(_: Request, err: RequestValidationError) -> JSONResponse:
+        errors = err.errors()
+        first = errors[0] if errors else {}
+        location = ".".join(
+            str(part) for part in first.get("loc", ()) if part not in ("body", "query", "path")
+        )
+        message = str(first.get("msg") or "Invalid request.")
+        detail = f"{location}: {message}" if location else message
+        return JSONResponse(status_code=422, content={"detail": detail, "code": "validation_error"})
 
     @app.exception_handler(GitHubError)
     async def github_error_handler(_: Request, err: GitHubError) -> JSONResponse:

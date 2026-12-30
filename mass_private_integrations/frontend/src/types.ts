@@ -46,7 +46,7 @@ export interface ProviderView {
 }
 
 export interface SyncResult {
-  action: "noop" | "applied" | "deferred_playback" | "deferred_stopped" | "error";
+  action: "noop" | "applied" | "deferred_playback" | "deferred_api" | "deferred_stopped" | "error";
   message: string;
   restarted: boolean;
   changed: string[];
@@ -67,6 +67,9 @@ export interface Status {
   music_assistant: {
     configured: boolean;
     reachable: boolean;
+    verified: boolean;
+    auth_error: boolean;
+    mode: "disabled" | "verified" | "auth_error" | "unverified";
     error: string | null;
     url: string;
     playing: boolean;
@@ -161,4 +164,5 @@ export interface UpdateCheckResult {
   domain: string;
   update_available: boolean;
   message: string;
+  error: boolean;
 }

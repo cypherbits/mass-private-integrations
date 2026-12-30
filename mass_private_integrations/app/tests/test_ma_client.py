@@ -7,7 +7,7 @@ import json
 import httpx
 import pytest
 
-from mass_private_integrations.errors import MusicAssistantError
+from mass_private_integrations.errors import MusicAssistantAuthError, MusicAssistantError
 from mass_private_integrations.ma_client import MusicAssistantClient
 
 
@@ -60,8 +60,46 @@ async def test_auth_failure_is_explained() -> None:
         return httpx.Response(401, json={"error_code": "AuthenticationRequired"})
 
     client = make_client(handler)
-    with pytest.raises(MusicAssistantError, match="rejected the token"):
-        await client.get_info()
+    with pytest.raises(MusicAssistantAuthError, match="rejected the token"):
+        await client.get_manifests()
+    await client.aclose()
+
+
+async def test_verify_admin_requires_authenticated_endpoints() -> None:
+    commands: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        command = json.loads(request.content)["command"]
+        commands.append(command)
+        assert request.headers["authorization"] == "Bearer ma-token"
+        if command == "providers/manifests":
+            return httpx.Response(200, json=[{"domain": "spotify"}])
+        if command == "player_queues/all":
+            return httpx.Response(200, json=[])
+        raise AssertionError(command)
+
+    client = make_client(handler)
+    manifests = await client.verify_admin()
+    assert [item["domain"] for item in manifests] == ["spotify"]
+    assert commands == ["providers/manifests", "player_queues/all"]
+    await client.aclose()
+
+
+async def test_get_provider_configs_asks_for_unavailable_instances() -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json=[{"domain": "demo", "instance_id": "demo_1", "status": "loaded"}],
+        )
+
+    client = make_client(handler)
+    configs = await client.get_provider_configs()
+    assert configs[0]["status"] == "loaded"
+    assert seen["command"] == "config/providers"
+    assert seen["args"]["include_unavailable"] is True
     await client.aclose()
 
 

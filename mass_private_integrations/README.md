@@ -12,7 +12,7 @@ Manage Music Assistant providers from public or private GitHub repositories that
 
 1. Turn **Protection mode** off for this add-on. Docker socket access is required.
 2. Optionally save a GitHub token in **Settings** (Contents: Read-only, Metadata: Read-only) for private repositories.
-3. Optionally save a Music Assistant URL (`http://homeassistant.local:8095`) and an administrator token. This enables playback checks and provider verification after restart.
+3. Optionally save a Music Assistant URL (`http://homeassistant.local:8095`) and an administrator token. This enables **verified mode**: playback checks, provider instance health checks, rollback and official-catalog collision checks. Without it the add-on works in **basic mode**, installing and restarting providers like the Provider Watcher. A rejected token falls back to basic mode and never causes rollback loops.
 
 ## Install a provider
 
@@ -27,4 +27,4 @@ If the official community catalog lists the provider, install it from Music Assi
 
 ## Safety
 
-Custom providers run inside Music Assistant with the same permissions as the server. They are not reviewed or sandboxed. Their Python requirements are installed by Music Assistant into its own environment and can conflict with it. Rollback and health checks are best-effort. Read the full documentation, limitations and recovery steps in the repository README.
+Custom providers run inside Music Assistant with the same permissions as the server. They are not reviewed or sandboxed. Their Python requirements are installed by Music Assistant into its own environment and can conflict with it. Health checks and rollback are best-effort and depend on verified mode; basic mode only checks that the container stays running. Read the full documentation, limitations and recovery steps in the repository README.

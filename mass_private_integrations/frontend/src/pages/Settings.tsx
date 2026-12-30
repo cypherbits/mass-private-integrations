@@ -51,15 +51,38 @@ export function SettingsPage({ settings, status, notify, refresh }: Props) {
 
   async function save() {
     setError(null);
-    const payload: SettingsUpdate = {
-      ma_url: maUrl,
-      ma_container: maContainer || "auto",
-      auto_check_updates: autoCheck,
-      auto_apply_updates: autoCheck && autoApply,
-      auto_check_interval_hours: Number(checkHours),
-      reconcile_interval_seconds: Number(reconcileSeconds),
-      health_timeout_seconds: Number(healthTimeout),
-    };
+    let payload: SettingsUpdate;
+    try {
+      payload = {
+        ma_url: maUrl,
+        ma_container: maContainer || "auto",
+        auto_check_updates: autoCheck,
+        auto_apply_updates: autoCheck && autoApply,
+        auto_check_interval_hours: parseNumberField(
+          checkHours,
+          "Update check interval",
+          1,
+          168,
+        ),
+        reconcile_interval_seconds: parseNumberField(
+          reconcileSeconds,
+          "Container check interval",
+          5,
+          300,
+        ),
+        health_timeout_seconds: parseNumberField(
+          healthTimeout,
+          "Health check timeout",
+          15,
+          300,
+        ),
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Invalid numeric setting.";
+      setError(message);
+      notify("error", message);
+      return;
+    }
     if (maToken.trim()) payload.ma_token = maToken.trim();
     if (clearMaToken) payload.clear_ma_token = true;
     if (githubToken.trim()) payload.github_token = githubToken.trim();
@@ -90,7 +113,9 @@ export function SettingsPage({ settings, status, notify, refresh }: Props) {
         const result = await api.testMusicAssistant(maUrl, maToken.trim() || undefined);
         notify(
           "success",
-          `Connected to ${result.name ?? "Music Assistant"}${result.server_version ? ` v${result.server_version}` : ""}.`,
+          `Administrator access verified for ${result.name ?? "Music Assistant"}${
+            result.server_version ? ` v${result.server_version}` : ""
+          } (${result.provider_count} provider${result.provider_count === 1 ? "" : "s"}).`,
         );
       } else if (kind === "github") {
         const result = await api.testGitHub(githubToken.trim() || undefined);
@@ -128,18 +153,30 @@ export function SettingsPage({ settings, status, notify, refresh }: Props) {
                 <Server size={16} style={{ verticalAlign: "-3px", marginRight: 6 }} />
                 Music Assistant API
               </h2>
-              <p>Optional. Used to verify providers after a restart and to defer restarts during playback.</p>
+              <p>
+                Optional. A verified administrator token enables playback-aware restarts, provider
+                health checks and official-catalog collision checks. Without it, installs use basic
+                mode.
+              </p>
             </div>
-            {status.music_assistant.reachable ? (
+            {status.music_assistant.verified && status.music_assistant.reachable ? (
               <Badge tone="green" dot>
-                Connected
+                Connected &amp; verified
+              </Badge>
+            ) : status.music_assistant.verified ? (
+              <Badge tone="amber" dot>
+                Unreachable — verified mode
+              </Badge>
+            ) : status.music_assistant.auth_error ? (
+              <Badge tone="red" dot>
+                Token rejected — basic mode
               </Badge>
             ) : status.music_assistant.configured ? (
-              <Badge tone="red" dot>
-                Error
+              <Badge tone="amber" dot>
+                Not verified — basic mode
               </Badge>
             ) : (
-              <Badge dot>Not configured</Badge>
+              <Badge dot>Not configured — basic mode</Badge>
             )}
           </div>
 
@@ -174,7 +211,8 @@ export function SettingsPage({ settings, status, notify, refresh }: Props) {
             />
             <span className="hint">
               Create it in Music Assistant under Settings → your user → API tokens. It needs
-              administrator permissions.
+              administrator permissions. The add-on tests it against an authenticated endpoint;
+              the public <code>info</code> endpoint alone proves nothing.
             </span>
             {settings.ma_token_set && (
               <label className="check-label" style={{ marginTop: 4 }}>
@@ -447,4 +485,12 @@ export function SettingsPage({ settings, status, notify, refresh }: Props) {
       </section>
     </div>
   );
+}
+
+function parseNumberField(value: string, label: string, min: number, max: number): number {
+  const parsed = Number(value);
+  if (!value.trim() || !Number.isFinite(parsed) || parsed < min || parsed > max) {
+    throw new Error(`${label} must be a number between ${min} and ${max}.`);
+  }
+  return parsed;
 }

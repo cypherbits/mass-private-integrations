@@ -49,14 +49,46 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
   }
   if (!response.ok) {
-    const body = (payload ?? {}) as { detail?: string; code?: string };
     throw new ApiError(
-      body.detail || `Request failed with HTTP ${response.status}.`,
+      errorDetail(payload, response.status),
       response.status,
-      body.code || "error",
+      errorCode(payload),
     );
   }
   return payload as T;
+}
+
+function errorCode(payload: unknown): string {
+  if (payload && typeof payload === "object" && "code" in payload) {
+    const code = (payload as { code?: unknown }).code;
+    if (typeof code === "string" && code) return code;
+  }
+  return "error";
+}
+
+// FastAPI can answer with a string detail or with the default validation array.
+// Everything the UI shows must be a string; rendering an array would crash React.
+function errorDetail(payload: unknown, status: number): string {
+  if (!payload || typeof payload !== "object" || !("detail" in payload)) {
+    return `Request failed with HTTP ${status}.`;
+  }
+  const detail = (payload as { detail?: unknown }).detail;
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((item) => {
+        if (!item || typeof item !== "object") return String(item);
+        const entry = item as { loc?: unknown; msg?: unknown };
+        const location = Array.isArray(entry.loc)
+          ? entry.loc.filter((part) => !["body", "query", "path"].includes(String(part))).join(".")
+          : "";
+        const message = typeof entry.msg === "string" ? entry.msg : "Invalid value";
+        return location ? `${location}: ${message}` : message;
+      })
+      .filter(Boolean);
+    if (parts.length) return parts.join("; ");
+  }
+  return `Request failed with HTTP ${status}.`;
 }
 
 export const api = {
@@ -72,7 +104,12 @@ export const api = {
       body: JSON.stringify({ token: token || null }),
     }),
   testMusicAssistant: (url?: string, token?: string) =>
-    request<{ server_version: string | null; name: string | null }>("api/settings/test/ma", {
+    request<{
+      server_version: string | null;
+      name: string | null;
+      verified: boolean;
+      provider_count: number;
+    }>("api/settings/test/ma", {
       method: "POST",
       body: JSON.stringify({ url: url || null, token: token || null }),
     }),
@@ -99,10 +136,11 @@ export const api = {
     request<UpdateCheckResult>(`api/providers/${encodeURIComponent(domain)}/check-update`, {
       method: "POST",
     }),
-  updateProvider: (domain: string) =>
-    request<ProviderActionResponse>(`api/providers/${encodeURIComponent(domain)}/update`, {
-      method: "POST",
-    }),
+  updateProvider: (domain: string, force = false) =>
+    request<ProviderActionResponse>(
+      `api/providers/${encodeURIComponent(domain)}/update${force ? "?force=true" : ""}`,
+      { method: "POST" },
+    ),
   removeProvider: (domain: string) =>
     request<ProviderActionResponse>(`api/providers/${encodeURIComponent(domain)}/remove`, {
       method: "POST",

@@ -16,10 +16,11 @@ The add-on has its own GUI inside Home Assistant (Ingress) and keeps its own sta
   - `provider/manifest.json`
 - Safe tarball handling: download and extraction limits, path-traversal protection, no symlinks, manifest validation, and URL/path requirements refused.
 - One restart per batch of changes, and only when something actually changed.
-- **Playback-aware restarts:** if Music Assistant's API is configured and music is playing, changes are staged and the restart is deferred until you press “Apply now” or playback stops. Automatic updates never interrupt playback.
-- **Health verification and rollback:** after a restart, when the Music Assistant API has been verified, the add-on checks that the provider manifests are registered. A failed update is rolled back, and the bad version is quarantined so it is not offered again automatically.
+- **Basic and verified modes.** No Music Assistant API token is required: basic mode installs and restarts providers at container level, like the Provider Watcher. Adding an administrator token enables the verified extras below.
+- **Playback-aware restarts (verified mode):** while music is playing, or while the verified API cannot confirm playback state, automatic restarts are deferred until you confirm or playback stops. Automatic updates never interrupt playback.
+- **Health verification and rollback (verified mode):** after a restart the add-on checks registered manifests and configured provider instances (`config/providers`). A failed update is rolled back and that version is quarantined.
 - **Automatic re-sync:** Supervisor recreates the Music Assistant container from its image on updates/reboots, which wipes injected files. The add-on notices the new container and re-applies the desired provider set.
-- Ownership markers: the add-on only replaces or deletes provider folders it installed. Existing providers and providers managed by the official catalog are never overwritten.
+- Ownership markers: the add-on only replaces or deletes provider folders it installed. Folders it does not own are never overwritten.
 - Activity log, masked secrets, write-only token fields and an admin-only Ingress panel.
 
 ## Requirements
@@ -29,7 +30,7 @@ The add-on has its own GUI inside Home Assistant (Ingress) and keeps its own sta
 - `amd64` or `aarch64`.
 - This add-on's **Protection mode turned off**. It uses `docker_api: true`, which grants access to the Docker socket. Home Assistant rates this add-on 1/6 for that reason.
 - A long-lived GitHub token for private repositories: fine-grained token with **Contents: Read-only** and **Metadata: Read-only**.
-- Optional: a Music Assistant administrator token for playback checks and manifest verification.
+- Optional: a Music Assistant administrator token. It enables verified mode (playback checks, instance health checks and official-catalog collision checks). Without it the add-on runs in basic mode.
 
 ## Installation
 
@@ -45,15 +46,24 @@ The add-on has its own GUI inside Home Assistant (Ingress) and keeps its own sta
 7. Go to **Providers → Add provider**, inspect a repository and install a provider.
 8. Add the provider in Music Assistant under **Settings → Music sources** (or the matching player/plugin section) as usual.
 
-## Music Assistant API token
+## Music Assistant API token: basic vs. verified mode
 
-The API is on port **8095**, not the web UI ingress port 8094. In Music Assistant open **Settings → your user → API tokens**, create a long-lived token for an administrator and paste it in the add-on settings. The add-on uses:
+The API is on port **8095**, not the web UI ingress port 8094. In Music Assistant open **Settings → your user → API tokens**, create a long-lived token for an administrator and paste it in the add-on settings.
 
-- `info` to verify the connection,
-- `player_queues/all` to detect active playback,
-- `providers/manifests` to verify providers after a restart.
+Music Assistant's `info` endpoint is unauthenticated, so it cannot prove that a token works. When you press **Test connection**, or when settings are saved, the add-on validates the token against authenticated administrator endpoints. Only then does it enter **verified mode**.
 
-Without this token the add-on still injects and restarts providers, but it cannot defer restarts during playback and only verifies that the container stays running.
+| Capability | Basic mode (no verified token) | Verified mode (validated admin token) |
+|---|---|---|
+| Install, update, remove and re-sync via Docker | Yes | Yes |
+| Survive Music Assistant container recreation | Yes | Yes |
+| Playback-aware deferred restarts | No | Yes |
+| Manifest and configured-instance health checks after restart | No; only checks that the container stays running | Yes |
+| Rollback of a provider instance that fails to load | No | Yes |
+| Detect collisions with providers installed from the official catalog | No | Yes |
+
+If a configured token is rejected or lacks permissions, the add-on reports **Token rejected — basic mode** and continues to work in basic mode. A bad token never causes installation rollback loops. A token that was valid before stays trusted through a temporary Music Assistant outage; in that state automatic restarts are deferred instead of silently dropping to basic checks.
+
+The verified checks use `providers/manifests`, `config/providers` and `player_queues/all`.
 
 ## How custom installation works
 
@@ -66,7 +76,7 @@ GitHub ──tarball──▶ validate ──▶ /data/packages/<domain>/<hash>/
                                          │
                              restart container once
                                          │
-                     verify manifests ──▶ rollback if failed
+          verified mode: check manifests + instances ──▶ rollback if failed
 ```
 
 Everything below `/data` belongs to the add-on:
@@ -84,8 +94,9 @@ Injected provider folders contain `.mass_private_integrations.json` with the dom
 - **Python requirements** declared by a provider are installed by Music Assistant into its own Python environment when the provider loads. They can clash with Music Assistant's packages. The add-on rejects URL and path requirements, but cannot resolve dependency conflicts.
 - **Restarts are unavoidable.** Injected code is discovered when Music Assistant starts. Installing, updating or removing a custom provider restarts Music Assistant.
 - **Container recreation wipes injected files.** The add-on repairs this automatically, but if the add-on is stopped while the Music Assistant container is recreated, providers stay missing until both are running again.
-- **Rollback is best-effort.** It relies on the Music Assistant API being reachable to confirm that the server recovered. A provider that prevents Music Assistant from starting will be rolled back when rollback can still reach the container; if Docker itself cannot recover the container, use the Music Assistant add-on's restart/rebuild controls or the recovery steps below.
-- A provider that is later admitted to the official catalog should be removed here and installed from the official catalog. The add-on refuses to install a domain that Music Assistant already reports as installed by another source.
+- **Basic mode has fewer guarantees.** Without a verified Music Assistant API token, restarts are not checked against playback, a provider that fails to load is not detected automatically, and a provider already installed from the official catalog with the same domain is not detected. In that case the injected folder can shadow the other provider.
+- **Verified rollback is best-effort.** It relies on the Music Assistant API being reachable to confirm that the server and its configured provider instances recovered. A provider that prevents Music Assistant from starting is rolled back when rollback can still reach the container; if Docker itself cannot recover the container, use the Music Assistant add-on's restart/rebuild controls or the recovery steps below. A brand-new provider with no settings entry yet can only be checked by manifest registration, because Music Assistant imports it when you add it.
+- A provider that is later admitted to the official catalog should be removed here and installed from the official catalog. In verified mode the add-on refuses to install a domain that Music Assistant already reports as installed by another source.
 - Removing a provider does not delete Music Assistant's own settings entries. Reinstalling the same provider restores them.
 - Secrets are stored unencrypted in `/data/secrets.json` (owner-only) and are included in Home Assistant backups of this add-on.
 
@@ -140,7 +151,7 @@ MASS_DOCKER_SOCKET=/var/run/docker.sock MASS_REQUIRE_INGRESS=false \
 PORT=8099 uv run python -m mass_private_integrations
 ```
 
-The test suite covers archive validation, GitHub client behaviour, the JSON-RPC client, provider lifecycle (install, update, deferred playback, recreated container, failed update rollback, quarantine, removal rollback, collisions), ingress authentication, secret redaction and the container helper scripts.
+The test suite covers archive validation, GitHub client behaviour, the JSON-RPC client, both API modes (basic mode, verified mode, rejected-token fallback, unknown playback state), provider lifecycle (install, update, deferred playback, recreated container, failed update and failed-instance rollback, quarantine, removal rollback, collisions), ingress authentication, validation errors, secret redaction and the container helper scripts. CI also builds the add-on image and smoke-tests its S6 entrypoint, served frontend, JS asset and Ingress guard.
 
 ## Project layout
 

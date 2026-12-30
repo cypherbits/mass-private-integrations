@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3
+
+- Added an add-on icon: the official Music Assistant mark on a dark blue rounded background with "PRIVATE" and "INTEGRATIONS" lettering.
+
 ## 0.1.2
 
 - Installing a provider whose folder already exists in the Music Assistant container is still refused by default.

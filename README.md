@@ -87,6 +87,10 @@ Everything below `/data` belongs to the add-on:
 
 Injected provider folders contain `.mass_private_integrations.json` with the domain and package hash. A folder without that marker is considered foreign and is never touched.
 
+## Provider author guide
+
+If you maintain a provider and want this add-on to detect and install it, see [docs/PROVIDER_AUTHORING.md](docs/PROVIDER_AUTHORING.md). It documents the supported repository layouts, `manifest.json` fields, requirements, size limits, ownership and override rules, GitHub tracking modes, basic vs. verified checks and how the requirements compare with the official Music Assistant community catalog.
+
 ## Important limitations
 
 - **Custom code is not reviewed by Music Assistant or by this add-on.** It runs inside the Music Assistant server with all its permissions. The add-on validates structure and limits, not behaviour.

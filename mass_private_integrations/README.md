@@ -25,6 +25,10 @@ Manage Music Assistant providers from public or private GitHub repositories that
 
 If the official community catalog lists the provider, install it from Music Assistant's Marketplace instead. This add-on is for everything outside that catalog.
 
+## Building a provider
+
+If you want this add-on to read your repository as a Music Assistant provider, the packaging contract is documented in [docs/PROVIDER_AUTHORING.md](https://github.com/cypherbits/mass-private-integrations/blob/main/docs/PROVIDER_AUTHORING.md): folder layouts, `manifest.json`, requirements, limits, GitHub tracking modes and the override rules.
+
 ## Safety
 
 Custom providers run inside Music Assistant with the same permissions as the server. They are not reviewed or sandboxed. Their Python requirements are installed by Music Assistant into its own environment and can conflict with it. Health checks and rollback are best-effort and depend on verified mode; basic mode only checks that the container stays running. Read the full documentation, limitations and recovery steps in the repository README.

@@ -232,6 +232,26 @@ async def test_container_foreign_provider_is_never_overwritten(env) -> None:
     assert env.docker.existing == {DOMAIN}
 
 
+async def test_existing_folder_requires_explicit_override(env) -> None:
+    add_release(env)
+    env.docker.existing.add(DOMAIN)
+
+    with pytest.raises(ConflictError) as excinfo:
+        await env.service.install(request_for_release(), "tester")
+    assert excinfo.value.code == "folder_exists"
+    assert DOMAIN in env.docker.existing
+
+    result = await env.service.install(
+        InstallRequest(repository=REPO, ref_type="release", domain=DOMAIN, override=True),
+        "tester",
+    )
+    assert result["sync"].action == "applied"
+    assert result["provider"].status == "installed"
+    assert result["provider"].override_unmanaged is False
+    assert DOMAIN in env.docker.managed
+    assert DOMAIN not in env.docker.existing
+
+
 async def test_native_community_provider_collision_is_refused(env) -> None:
     add_release(env)
     env.docker.native.add(DOMAIN)

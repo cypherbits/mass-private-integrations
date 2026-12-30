@@ -70,6 +70,7 @@ providers = Path(sys.argv[2])
 plan = json.loads(sys.argv[3])
 writes = plan.get("write", [])
 removes = plan.get("remove", [])
+overrides = set(plan.get("override", []))
 backup = stage / "backup"
 backup.mkdir(parents=True, exist_ok=True)
 placed = []
@@ -91,13 +92,13 @@ def restore_placed():
 try:
     if not providers.is_dir():
         raise RuntimeError("providers directory not found")
-    for domain in writes + removes:
+    for domain in writes + removes + sorted(overrides):
         safe_domain(domain)
     for domain in writes:
         target = providers / domain
         if target.exists():
             marker = target / ".mass_private_integrations.json"
-            if not marker.is_file():
+            if not marker.is_file() and domain not in overrides:
                 raise RuntimeError("refusing to replace unmanaged provider %s" % domain)
         if not (stage / "new" / domain).is_dir():
             raise RuntimeError("staged provider %s is missing" % domain)
@@ -436,13 +437,24 @@ class DockerAdapter:
         workspace: WorkspaceInfo,
         writes: dict[str, Path],
         removes: list[str],
+        overrides: set[str] | None = None,
     ) -> None:
-        """Upload changed providers and swap them in, rolling back on error."""
+        """Upload changed providers and swap them in, rolling back on error.
+
+        ``overrides`` lists domains whose existing folder has no ownership marker
+        and may be replaced because the user explicitly requested an override.
+        """
         container_id = workspace.container.id
         stage = f"{STAGE_PREFIX}{uuid.uuid4().hex[:12]}"
         archive = self._build_upload_tar(stage, writes)
         await self.client.upload_archive(container_id, "/tmp", archive)
-        plan = json.dumps({"write": sorted(writes), "remove": sorted(removes)})
+        plan = json.dumps(
+            {
+                "write": sorted(writes),
+                "remove": sorted(removes),
+                "override": sorted(overrides or ()),
+            }
+        )
         result = await self.client.exec(
             container_id,
             [

@@ -133,22 +133,30 @@ class FakeDocker:
         )
 
     async def apply_plan(
-        self, workspace: WorkspaceInfo, writes: dict[str, Path], removes: list[str]
+        self,
+        workspace: WorkspaceInfo,
+        writes: dict[str, Path],
+        removes: list[str],
+        overrides: set[str] | None = None,
     ) -> None:
         if self.apply_error:
             raise DockerError(self.apply_error)
-        for domain, folder in writes.items():
-            if domain in self.existing:
+        allowed = set(overrides or ())
+        for domain in writes:
+            if domain in self.existing and domain not in allowed:
                 raise DockerError(f"refusing to replace unmanaged provider {domain}")
+        for domain in removes:
+            if domain in self.existing:
+                raise DockerError(f"refusing to remove unmanaged provider {domain}")
+        for domain, folder in writes.items():
             files = {
                 path.relative_to(folder).as_posix(): path.read_bytes()
                 for path in folder.rglob("*")
                 if path.is_file()
             }
             self.managed[domain] = (folder.name, files)
+            self.existing.discard(domain)
         for domain in removes:
-            if domain in self.existing:
-                raise DockerError(f"refusing to remove unmanaged provider {domain}")
             self.managed.pop(domain, None)
 
     async def restart(self, container_id: str) -> None:

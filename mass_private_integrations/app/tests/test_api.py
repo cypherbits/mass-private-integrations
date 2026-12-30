@@ -109,6 +109,27 @@ def test_inspect_install_status_and_remove_flow(env, tmp_path) -> None:
         assert activity[0]["actor"] == "alice"
 
 
+def test_install_override_returns_folder_exists_then_replaces(env, tmp_path) -> None:
+    env.github.add_release(REPO, "v1.0.0", COMMIT, provider_tarball("demo_music", top="repo-a"))
+    env.docker.existing.add("demo_music")
+    payload = {"repository": REPO, "ref_type": "release", "domain": "demo_music"}
+    with make_client(env, tmp_path) as client:
+        conflict = client.post("/api/providers/install", headers=HEADERS, json=payload)
+        assert conflict.status_code == 409
+        assert conflict.json()["code"] == "folder_exists"
+        assert "override" in conflict.json()["detail"].lower()
+
+        installed = client.post(
+            "/api/providers/install",
+            headers=HEADERS,
+            json={**payload, "override": True},
+        )
+        assert installed.status_code == 200, installed.text
+        assert installed.json()["provider"]["status"] == "installed"
+        assert "demo_music" in env.docker.managed
+        assert "demo_music" not in env.docker.existing
+
+
 def test_validation_errors_are_plain_strings(env, tmp_path) -> None:
     with make_client(env, tmp_path) as client:
         response = client.put(

@@ -152,6 +152,7 @@ export interface InstallPayload {
   ref_type: RefType;
   ref?: string | null;
   domain: string;
+  override?: boolean;
 }
 
 export interface ProviderActionResponse {

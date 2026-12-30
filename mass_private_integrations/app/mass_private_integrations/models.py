@@ -59,6 +59,8 @@ class ProviderRecord(BaseModel):
     failed_hash: str | None = None
     update: UpdateInfo | None = None
     removing: bool = False
+    # Set for a first install that explicitly replaces an unmanaged folder.
+    override_unmanaged: bool = False
     last_error: str | None = None
     consecutive_failures: int = 0
     retry_after: datetime | None = None
@@ -135,6 +137,7 @@ class InstallRequest(SourceRequest):
     """Install one discovered provider from a source."""
 
     domain: str = Field(min_length=1, max_length=64)
+    override: bool = False
 
 
 class InspectResponse(BaseModel):

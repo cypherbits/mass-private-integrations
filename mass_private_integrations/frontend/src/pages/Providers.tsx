@@ -485,6 +485,8 @@ function AddProviderModal({
   const [selected, setSelected] = useState("");
   const [trusted, setTrusted] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [needsOverride, setNeedsOverride] = useState(false);
+  const [overrideChecked, setOverrideChecked] = useState(false);
 
   const [showRepos, setShowRepos] = useState(false);
   const [repos, setRepos] = useState<GitHubRepo[] | null>(null);
@@ -538,6 +540,8 @@ function AddProviderModal({
     try {
       const response = await api.inspect(repository, refType, ref);
       setError(null);
+      setNeedsOverride(false);
+      setOverrideChecked(false);
       setResult(response);
       setSelected(response.providers[0]?.domain ?? "");
       setTrusted(false);
@@ -558,6 +562,7 @@ function AddProviderModal({
         ref_type: result.source.ref_type,
         ref: result.source.ref,
         domain: selected,
+        override: needsOverride && overrideChecked,
       });
       const sync = response.sync;
       const name = response.provider?.name ?? selected;
@@ -573,6 +578,10 @@ function AddProviderModal({
       await refresh();
       onClose();
     } catch (err) {
+      if (err instanceof ApiError && err.code === "folder_exists") {
+        setNeedsOverride(true);
+        setOverrideChecked(false);
+      }
       setError(err instanceof ApiError || err instanceof Error ? err.message : "Installation failed.");
     } finally {
       setInstalling(false);
@@ -597,6 +606,8 @@ function AddProviderModal({
               onClick={() => {
                 setResult(null);
                 setError(null);
+                setNeedsOverride(false);
+                setOverrideChecked(false);
               }}
               disabled={installing}
             >
@@ -607,10 +618,10 @@ function AddProviderModal({
               type="button"
               className="btn primary"
               onClick={install}
-              disabled={!chosen || !trusted || installing}
+              disabled={!chosen || !trusted || installing || (needsOverride && !overrideChecked)}
             >
-              {installing ? <Spinner size={14} /> : <CloudDownload size={14} />} Install{" "}
-              {chosen?.name ?? "provider"}
+              {installing ? <Spinner size={14} /> : <CloudDownload size={14} />}{" "}
+              {needsOverride ? "Override and install" : "Install"} {chosen?.name ?? "provider"}
             </button>
           </>
         ) : (
@@ -627,7 +638,24 @@ function AddProviderModal({
     >
       {error && (
         <div style={{ marginBottom: 14 }}>
-          <Alert tone="error">{error}</Alert>
+          <Alert tone="error">
+            {error}
+            {needsOverride && (
+              <label className="check-label" style={{ marginTop: 10 }}>
+                <input
+                  type="checkbox"
+                  checked={overrideChecked}
+                  onChange={(event) => setOverrideChecked(event.target.checked)}
+                />
+                <span>
+                  <strong>Override the existing folder.</strong> The folder inside the Music
+                  Assistant container will be replaced and the previous folder will not be kept. If
+                  the new provider fails verification, the override is rolled back by removing the
+                  new folder.
+                </span>
+              </label>
+            )}
+          </Alert>
         </div>
       )}
 

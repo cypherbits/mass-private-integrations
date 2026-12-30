@@ -80,6 +80,26 @@ def test_apply_script_refuses_unmanaged_provider_and_changes_nothing(tmp_path: P
     assert not stage.exists()
 
 
+def test_apply_script_replaces_unmanaged_provider_only_with_override(tmp_path: Path) -> None:
+    providers = tmp_path / "providers"
+    providers.mkdir()
+    foreign = providers / "foreign"
+    foreign.mkdir()
+    (foreign / "old.txt").write_text("old", encoding="utf-8")
+    stage = tmp_path / "stage"
+    (stage / "new" / "foreign").mkdir(parents=True)
+    (stage / "new" / "foreign" / "manifest.json").write_text('{"v":2}', encoding="utf-8")
+
+    result = _run_apply(
+        stage, providers, {"write": ["foreign"], "remove": [], "override": ["foreign"]}
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout.strip())["ok"] is True
+    assert (providers / "foreign" / "manifest.json").read_text(encoding="utf-8") == '{"v":2}'
+    assert not (providers / "foreign" / "old.txt").exists()
+    assert not stage.exists()
+
+
 def test_apply_script_refuses_removing_unmanaged_provider(tmp_path: Path) -> None:
     providers = tmp_path / "providers"
     providers.mkdir()

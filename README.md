@@ -20,7 +20,7 @@ The add-on has its own GUI inside Home Assistant (Ingress) and keeps its own sta
 - **Playback-aware restarts (verified mode):** while music is playing, or while the verified API cannot confirm playback state, automatic restarts are deferred until you confirm or playback stops. Automatic updates never interrupt playback.
 - **Health verification and rollback (verified mode):** after a restart the add-on checks registered manifests and configured provider instances (`config/providers`). A failed update is rolled back and that version is quarantined.
 - **Automatic re-sync:** Supervisor recreates the Music Assistant container from its image on updates/reboots, which wipes injected files. The add-on notices the new container and re-applies the desired provider set.
-- Ownership markers: the add-on only replaces or deletes provider folders it installed. Folders it does not own are never overwritten.
+- Ownership markers: the add-on only replaces or deletes provider folders it installed. A folder it does not own is left untouched unless the install error offers and you tick the explicit **Override the existing folder** checkbox. The previous folder is replaced without keeping a copy; an override that fails verification is rolled back by removing the new folder.
 - Activity log, masked secrets, write-only token fields and an admin-only Ingress panel.
 
 ## Requirements

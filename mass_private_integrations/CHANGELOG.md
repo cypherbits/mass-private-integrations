@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2
+
+- Installing a provider whose folder already exists in the Music Assistant container is still refused by default.
+- The install error now offers an explicit **Override the existing folder** checkbox. Only with that opt-in does the backend allow replacing the unmanaged folder.
+- The override is passed to the container helper as an allow-list for the specific domain. Removal of unmanaged folders is still refused.
+- If an overridden install fails verification, the new folder is removed; the previous unmanaged folder is not kept.
+
 ## 0.1.1
 
 - Fixed the web interface showing "The frontend has not been built": the S6 base image dropped the Dockerfile environment before starting `run.sh`, so the backend never saw `MASS_STATIC_DIR` or `MASS_REQUIRE_INGRESS`.

@@ -6,7 +6,7 @@ Manage Music Assistant providers from public or private GitHub repositories that
 - Follow a release (recommended), branch, tag or commit.
 - Validation, one restart per change, playback-aware deferred restarts, automatic rollback and quarantine of failed versions.
 - Re-applies providers automatically when the Music Assistant container is recreated.
-- Never overwrites provider folders it did not install.
+- Never overwrites provider folders it did not install unless you explicitly tick the override checkbox shown when the install reports an existing folder.
 
 ## Before you start
 

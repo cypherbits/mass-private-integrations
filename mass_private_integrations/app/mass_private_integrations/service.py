@@ -568,7 +568,9 @@ class ManagerService:
 
     # ----------------------------------------------------------------- install
 
-    async def _assert_installable(self, domain: str, workspace: WorkspaceInfo) -> None:
+    async def _assert_installable(
+        self, domain: str, workspace: WorkspaceInfo, *, override: bool = False
+    ) -> None:
         if domain in PROTECTED_DOMAINS:
             raise ConflictError(f"The domain {domain!r} is reserved.")
         existing = self.state.providers.get(domain)
@@ -578,10 +580,11 @@ class ManagerService:
             raise ConflictError(
                 f"The provider {domain!r} is already managed by this add-on. Use Update instead."
             )
-        if domain in workspace.existing:
+        if domain in workspace.existing and not override:
             raise ConflictError(
                 f"A provider folder named {domain!r} already exists in Music Assistant and was "
-                "not installed by this add-on. It will not be overwritten."
+                "not installed by this add-on. Enable the override option to replace it.",
+                code="folder_exists",
             )
         if self.runtime.ma_verified and not self.runtime.ma_reachable:
             raise ConflictError(
@@ -599,7 +602,11 @@ class ManagerService:
                 finally:
                     await client.aclose()
                 domains = {str(item.get("domain")) for item in manifests}
-                if domain in domains and domain not in workspace.managed:
+                if (
+                    domain in domains
+                    and domain not in workspace.managed
+                    and domain not in workspace.existing
+                ):
                     raise ConflictError(
                         f"A provider with domain {domain!r} is already installed in Music "
                         "Assistant (for example from the community catalog). Remove it there "
@@ -619,7 +626,8 @@ class ManagerService:
                     f"The repository does not contain provider {request.domain!r} "
                     f"(found: {available})."
                 )
-            await self._assert_installable(package.domain, workspace)
+            overriding = bool(request.override and package.domain in workspace.existing)
+            await self._assert_installable(package.domain, workspace, override=request.override)
             self.packages.save(package)
             now = utcnow()
             record = ProviderRecord(
@@ -631,6 +639,7 @@ class ManagerService:
                 requirements=list(package.requirements),
                 source=source,
                 target_hash=package.package_hash,
+                override_unmanaged=overriding,
                 updated_at=now,
             )
             self.state.providers[package.domain] = record
@@ -1003,6 +1012,7 @@ class ManagerService:
                 record.target_hash = None
                 record.failed_hash = previous.target_hash
                 record.installed_at = None
+                record.override_unmanaged = False
             record.last_error = failure
             record.retry_after = None
             record.consecutive_failures = 0
@@ -1123,6 +1133,7 @@ class ManagerService:
                     record.last_good_source = record.source.model_copy()
                     record.last_error = None
                     record.retry_after = None
+                    record.override_unmanaged = False
                     record.installed_at = record.installed_at or utcnow()
                     changed = True
             if changed:
@@ -1192,9 +1203,16 @@ class ManagerService:
                     _LOGGER.warning("Could not read provider configs before applying: %s", err)
                 finally:
                     await client.aclose()
+        overrides = {
+            domain
+            for domain in writes
+            if domain in records
+            and records[domain].override_unmanaged
+            and domain in workspace.existing
+        }
         snapshot = deepcopy(records)
         try:
-            await self.docker.apply_plan(workspace, writes, removes)
+            await self.docker.apply_plan(workspace, writes, removes, overrides)
             await self.docker.restart(workspace.container.id)
             await self._verify_after_restart(
                 workspace.container.id, desired, removes, ma_verify, pre_configs
@@ -1230,6 +1248,7 @@ class ManagerService:
                 record.installed_at = record.installed_at or now
                 record.last_error = None
                 record.failed_hash = None
+                record.override_unmanaged = False
                 record.retry_after = None
                 record.consecutive_failures = 0
                 record.updated_at = now
